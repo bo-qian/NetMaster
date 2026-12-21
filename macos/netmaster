@@ -1,76 +1,9 @@
-#!/bin/zsh -f
-# NetMaster · macOS 用户级定时检查
+#!/bin/bash
+# 保留早期版本的命令入口。
 set -eu
-umask 077
-dir="$HOME/.netmaster"
-config="$dir/daemon_config.json"
-label=io.github.bo-qian.NetMaster
-domain="gui/$UID"
-plist="$HOME/Library/LaunchAgents/$label.plist"
-
-fail() { print -u2 -- "$1"; exit 1; }
-loaded() { /bin/launchctl print "$domain/$label" >/dev/null 2>&1; }
-read_config() {
-    body=$(/usr/bin/plutil -extract login_payload raw -expect string -o - "$config" 2>/dev/null) &&
-        [[ -n $body && $body != *YOUR_STUDENT_ID* && $body != *YOUR_PASSWORD* ]] || fail "请先配置 $config"
-}
-
-check() {
-    local portal=http://10.10.9.9 probe result body
-    local -a http=(/usr/bin/curl -q -s --noproxy '*')
-    probe=$("${http[@]}" -m 5 -o /dev/null -w '%{http_code} %{redirect_url}' \
-        http://connect.rom.miui.com/generate_204) || { print "网络探测失败"; return 1; }
-    # 仅在探测被重定向到学校门户时认证。
-    case $probe in
-        "204 "*) print "已联网"; return 0 ;;
-        30[12378]" $portal/"*) ;;
-        *) print "未检测到校园网认证跳转"; return 0 ;;
-    esac
-    read_config
-    result=$(print -rn -- "$body" | "${http[@]}" -m 10 --data-binary @- \
-        -H "Origin: $portal" -e "$portal/eportal/index.jsp" \
-        "$portal/eportal/InterFace.do?method=login" |
-        /usr/bin/plutil -extract result raw -o - - 2>/dev/null) || result=error
-    [[ $result == success ]] || fail "校园网认证失败"
-    print "校园网认证成功"
-}
-
-case ${1:-} in
-    init)
-        mkdir -p "$dir"
-        if [[ ! -e $config ]]; then
-            cp "${0:A:h}/../linux/daemon_config.example.json" "$config"
-        fi
-        chmod 600 "$config"
-        print -r -- "$config"
-        ;;
-    start)
-        read_config
-        interval=$(/usr/bin/plutil -extract check_interval raw -expect integer -o - "$config") ||
-            fail "check_interval 应为正整数（秒）"
-        (( interval > 0 )) || fail "check_interval 应为正整数（秒）"
-        mkdir -p "${plist:h}"
-        chmod 600 "$config"
-        loaded && /bin/launchctl bootout "$domain/$label"
-        [[ ${0:A} -ef "$dir/netmaster" ]] || cp "${0:A}" "$dir/netmaster"
-        /usr/bin/plutil -create xml1 "$plist"
-        /usr/bin/plutil -insert Label -string "$label" "$plist"
-        /usr/bin/plutil -insert ProgramArguments -json '["/bin/zsh","-f"]' "$plist"
-        /usr/bin/plutil -insert ProgramArguments.2 -string "$dir/netmaster" "$plist"
-        /usr/bin/plutil -insert ProgramArguments.3 -string check "$plist"
-        /usr/bin/plutil -insert RunAtLoad -bool YES "$plist"
-        /usr/bin/plutil -insert StartInterval -integer "$interval" "$plist"
-        /bin/launchctl bootstrap "$domain" "$plist" || { rm -f "$plist"; exit 1; }
-        print "已启用，每 $interval 秒检查一次"
-        ;;
-    stop)
-        loaded && /bin/launchctl bootout "$domain/$label"
-        rm -f "$plist"
-        print "已停用"
-        ;;
-    status)
-        if loaded; then print "定时检查已启用"; else print "定时检查已停用"; fi
-        ;;
-    check) check ;;
-    *) fail "用法: $0 {init|start|stop|status|check}" ;;
-esac
+if [[ ${1:-} = init ]]; then exec "$(dirname "$0")/install.sh"; fi
+if [[ ! -x "$HOME/.netmaster/ctl.sh" ]]; then
+    echo "请先在 macos 目录运行 ./install.sh" >&2
+    exit 1
+fi
+exec "$HOME/.netmaster/ctl.sh" "$@"
