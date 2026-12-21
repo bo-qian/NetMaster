@@ -5,7 +5,8 @@ namespace NetMaster.Core.Tests;
 
 public sealed class SpeedTests
 {
-    private static readonly SpeedTestOptions Limits = new(TimeSpan.FromMilliseconds(90), 1_000_000);
+    // The byte budget ends each direction. Leave headroom for scheduling and JIT on CI.
+    private static readonly SpeedTestOptions Limits = new(SpeedTestOptions.Default.DirectionDuration, 1_000_000);
     private static Task<NetworkResult> Online(CancellationToken ct) => Task.FromResult(new NetworkResult("online", DateTimeOffset.Now, "fixture"));
     private sealed class Capture : IProgress<SpeedProgress>
     {
@@ -29,13 +30,16 @@ public sealed class SpeedTests
         Assert.Contains("正在检查", progress.Values[0].Message);
     }
 
-    [Fact]
-    public async Task CompleteTestUsesConcurrentTransfersWithinBudgetAndExcludesWarmup()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(150)] // A slow warm-up used to exhaust the entire 90 ms test window.
+    public async Task CompleteTestUsesConcurrentTransfersWithinBudgetAndExcludesWarmup(int warmupDelayMs)
     {
-        var handler = new SpeedHandler(); var progress = new Capture();
+        var handler = new SpeedHandler { WarmupDelayMs = warmupDelayMs };
+        var progress = new Capture();
         var result = await new SpeedService(() => handler, Online, Limits).RunAsync(progress, default);
         Assert.Equal("completed", result.State);
-        Assert.True(handler.PeakConcurrency > 1);
+        Assert.True(handler.ObservedConcurrentDownloads);
         Assert.InRange(handler.DownloadBytes, 1, Limits.MaxBytesPerDirection);
         Assert.InRange(handler.UploadBytes, 1, Limits.MaxBytesPerDirection);
         Assert.True(handler.NoCache);
@@ -99,29 +103,35 @@ public sealed class SpeedTests
 
     private sealed class SpeedHandler : HttpMessageHandler
     {
+        public int WarmupDelayMs { get; init; }
         public bool ShortDownload, RejectUpload, NoCache = true;
         public long UploadBytes, DownloadBytes;
-        private int concurrent;
-        public int PeakConcurrency;
+        private readonly TaskCompletionSource secondDownload = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool ObservedConcurrentDownloads { get; private set; }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
-            var active = Interlocked.Increment(ref concurrent);
-            PeakConcurrency = Math.Max(PeakConcurrency, active);
-            try
+            if (request.Headers.CacheControl is not { NoCache: true, NoStore: true }) NoCache = false;
+            if (request.Method == HttpMethod.Post)
             {
-                await Task.Delay(8, ct);
-                NoCache &= request.Headers.CacheControl?.NoCache == true && request.Headers.CacheControl?.NoStore == true;
-                if (request.Method == HttpMethod.Post)
-                {
-                    Interlocked.Add(ref UploadBytes, (await request.Content!.ReadAsByteArrayAsync(ct)).Length);
-                    return new(RejectUpload ? HttpStatusCode.BadRequest : HttpStatusCode.OK) { Content = new StringContent("") };
-                }
-                int bytes = int.Parse(Protocol.Form(request.RequestUri!.Query.TrimStart('?'))["bytes"]);
-                Interlocked.Add(ref DownloadBytes, bytes);
-                return new(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[ShortDownload && bytes > 0 ? 1000 : bytes]) };
+                Interlocked.Add(ref UploadBytes, (await request.Content!.ReadAsByteArrayAsync(ct)).Length);
+                return new(RejectUpload ? HttpStatusCode.BadRequest : HttpStatusCode.OK) { Content = new StringContent("") };
             }
-            finally { Interlocked.Decrement(ref concurrent); }
+
+            int bytes = int.Parse(Protocol.Form(request.RequestUri!.Query.TrimStart('?'))["bytes"]);
+            if (bytes > 0) // Zero-byte latency probes are sequential.
+            {
+                if (Interlocked.Add(ref DownloadBytes, bytes) == bytes)
+                {
+                    // Hold the first transfer until a peer starts, independent of timer resolution.
+                    await secondDownload.Task.WaitAsync(ct);
+                    ObservedConcurrentDownloads = true;
+                    if (WarmupDelayMs > 0) await Task.Delay(WarmupDelayMs, ct);
+                }
+                else secondDownload.TrySetResult();
+            }
+            return new(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[ShortDownload && bytes > 0 ? 1000 : bytes]) };
         }
     }
 }
