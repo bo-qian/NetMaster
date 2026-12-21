@@ -20,7 +20,25 @@ node --test tools/tests/portal-capture.test.cjs tools/tests/portal-layout.test.c
 | 网页事件与布局 | [Core 网页测试](../../windows/NetMaster.Core.Tests/PortalCaptureTests.cs)、[网页事件脚本](../../tools/tests/portal-capture.test.cjs)、[页面适配脚本](../../tools/tests/portal-layout.test.cjs) |
 | 网速与取消 | [测速测试](../../windows/NetMaster.Core.Tests/SpeedTests.cs) |
 
-[Windows validation](../../.github/workflows/windows.yml) 对推送到 main 的提交执行测试和开发构建。PR 的触发路径限于 Windows、工具、品牌资源和工作流自身。CI 上传测试报告，不安装应用或发布商店包。
+### 测速测试
+
+模拟下载的首个请求会等待第二个请求进入，直接检查并发行为。用例覆盖正常预热和首次下载延迟 150 毫秒两种情况。每个方向最多传输 1,000,000 字节，包含预热流量。预热字节不计入测量结果。测试使用模拟 HTTP 响应，不需要连接测速服务器。
+
+在仓库根目录执行以下命令可单独运行测速用例。
+
+```powershell
+dotnet test windows/NetMaster.Core.Tests/NetMaster.Core.Tests.csproj --filter "FullyQualifiedName~SpeedTests" -v:minimal
+```
+
+## GitHub Actions 触发规则
+
+[Windows validation](../../.github/workflows/windows.yml) 运行自动化测试、构建开发版并上传测试报告。它不会安装应用或发布商店包。
+
+| 事件 | 何时执行 |
+| --- | --- |
+| 推送到 `main` | 只改 `.md` 文件、`docs/` 中的文件或 `assets/screenshots/` 下的截图时跳过。如果同一次推送还包含其他文件，则正常执行。 |
+| Pull Request | 修改 `windows/`、`tools/`、`assets/branding/` 下的非 Markdown 文件，或修改工作流自身时执行。 |
+| 手动运行 | 需要单独复查时，在 [Actions](https://github.com/bo-qian/NetMaster/actions/workflows/windows.yml) 选择 **Run workflow**。 |
 
 ## 现场验收清单
 
