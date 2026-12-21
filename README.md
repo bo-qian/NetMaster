@@ -19,6 +19,7 @@
 <p align="center">
   <a href="windows/README.md">Windows 使用说明</a> ·
   <a href="linux/README.md">Linux 安装指南</a> ·
+  <a href="macos/README.md">macOS 安装指南</a> ·
   <a href="CHANGELOG.md">更新记录</a> ·
   <a href="https://github.com/bo-qian/NetMaster/issues">问题反馈</a>
 </p>
@@ -39,7 +40,7 @@ NetMaster 适合**长期通过网线接入上海大学校园网、校园网 IP �
 | --- | --- | --- |
 | Windows x64 | [从 Microsoft Store 安装](https://apps.microsoft.com/detail/9NWH2S2M5V80) | v2.0.1，图形界面，随商店更新 |
 | Linux | [安装脚本与终端控制面板](linux/README.md) | 独立维护，使用 systemd 管理后台服务 |
-| macOS | [查看社区贡献的进展](https://github.com/bo-qian/NetMaster/pull/1) | 尚未合入主线，暂无正式版 |
+| macOS | [安装脚本与终端控制面板](macos/README.md) | 社区贡献，使用 launchd 管理后台服务 |
 
 从 [Windows 旧版](windows/legacy/README.md) 升级时，请在新版重新配置登录。旧版的账号配置和日志不会自动导入。GitHub v1.0.0 附件中的 `NetMaster.exe` 仅适用于旧版。
 

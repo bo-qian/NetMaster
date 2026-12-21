@@ -1,6 +1,6 @@
 # NetMaster 文档
 
-新用户可直接查看 [Windows 使用说明](../windows/README.md) 或 [Linux 安装指南](../linux/README.md)。Windows 旧版用户请先阅读[迁移说明](../windows/README.md#安装与更新)。
+新用户可直接查看 [Windows 使用说明](../windows/README.md)、[Linux 安装指南](../linux/README.md) 或 [macOS 安装指南](../macos/README.md)。Windows 旧版用户请先阅读[迁移说明](../windows/README.md#安装与更新)。
 
 ## 参与开发
 

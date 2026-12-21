@@ -1,0 +1,9 @@
+#!/bin/bash
+# 保留早期版本的命令入口。
+set -eu
+if [[ ${1:-} = init ]]; then exec "$(dirname "$0")/install.sh"; fi
+if [[ ! -x "$HOME/.netmaster/ctl.sh" ]]; then
+    echo "请先在 macos 目录运行 ./install.sh" >&2
+    exit 1
+fi
+exec "$HOME/.netmaster/ctl.sh" "$@"
