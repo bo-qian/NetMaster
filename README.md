@@ -61,6 +61,10 @@
 
 NetMaster 由个人开发，与上海大学和 Microsoft 均无官方隶属关系。
 
+## 参与开发
+
+[开发文档](docs/README.md) · [贡献指南](CONTRIBUTING.md) · [安全问题报告](SECURITY.md)
+
 ## Star History
 
 <a href="https://www.star-history.com/?repos=bo-qian%2FNetMaster&amp;type=date&amp;legend=top-left">

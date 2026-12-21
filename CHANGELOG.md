@@ -4,7 +4,7 @@
 
 ## [v2.0.1](https://github.com/bo-qian/NetMaster/releases/tag/v2.0.1) · Windows 商店首发
 
-[Microsoft Store 安装入口](https://apps.microsoft.com/detail/9NWH2S2M5V80) · [使用说明](windows/README.md) · [对应源码](https://github.com/bo-qian/NetMaster/tree/760bbd64a504f39e3740c423796647a30ac170e8)
+[发布说明](docs/releases/v2.0.1.md) · [Microsoft Store 安装入口](https://apps.microsoft.com/detail/9NWH2S2M5V80) · [使用说明](windows/README.md) · [对应源码](https://github.com/bo-qian/NetMaster/tree/760bbd64a504f39e3740c423796647a30ac170e8)
 
 - Windows 版改用 WinUI 3。概览页分别显示联网与后台守护状态，支持浅色、深色和跟随系统主题。
 - 在应用内完成校园网登录、验证和保存。登录信息按当前 Windows 用户加密保存。

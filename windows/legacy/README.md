@@ -6,7 +6,7 @@
 
 ### 方式一：直接运行 EXE
 
-历史 [Releases](https://github.com/bo-qian/NetMaster/releases) 中的 `NetMaster.exe` 如存在，属于旧版；请核对对应版本说明。后续 Windows 正式版会使用独立的发布入口。
+[v1.0.0](https://github.com/bo-qian/NetMaster/releases/tag/v1.0.0) 的 `NetMaster.exe` 是 Python 旧版。新用户可从 [Microsoft Store](https://apps.microsoft.com/detail/9NWH2S2M5V80) 安装当前 Windows 版，升级时需要重新配置账号。
 
 ### 方式二：从源码运行
 
