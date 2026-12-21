@@ -14,16 +14,15 @@ cd macos
 
 新开 zsh 或 bash 终端也可输入 `netmaster`。重复安装保留配置、日志和原来已启动的守护。旧版 `macos/netmaster` 用户也请先执行安装脚本。程序安装到用户主目录，安装后可断开存放源码的外置硬盘。
 
-- 使用 Firefox 登录时，请先将 [Firefox](https://www.mozilla.org/firefox/) 放在应用程序目录。在能联网时安装，脚本会在私有 Python 环境安装 Selenium，优先使用 PATH 中的 geckodriver，缺少时由 Selenium Manager 准备。补装或更新驱动可执行 `./install.sh --firefox`。
-- 已有本人 Linux 版配置时，可执行 `./install.sh --no-firefox`，无需浏览器或第三方 Python 包。
+浏览器登录直接使用系统自带的 Safari。安装不需要第三方 Python 包或浏览器驱动。旧版浏览器配置在升级后使用 Safari，原来的浏览器资料不会迁移。
 
 ## 首次配置
 
 1. 按 **[6] 配置登录**，选择以下一种方式。
-   - **Firefox 登录**。连接校园网，在未认证时打开独立 Firefox 窗口，手动登录、选择保存密码并退出该窗口（⌘Q）。确认保存配置。NetMaster 使用独立资料目录，重连时只在学校门户提交 Firefox 已自动填好的表单，不读取日常浏览器资料。门户为 HTTP，浏览器可能不自动填充。若需手动选账号、验证码或门户布局改变，自动登录可能失败。
-   - **导入 Linux 配置**。输入本人 `daemon_config.json` 的完整路径，确认后替换当前配置。导入时检查格式，保留登录请求、检测间隔、日志期限和常用请求头。文件未加密，仅当前用户可读写，切勿上传或分享。
+   - **[1] Safari 登录**。需要认证时自动在 Safari 打开校园网门户。完成登录后回到终端，按 Enter 检测联网状态并确认保存。已经联网时可直接保存，不会强制下线。守护在每次断线需要认证时只打开一次 Safari，登录仍需在网页上完成。若关闭了页面，可按 **[5]** 再次打开。NetMaster 不读取 Safari 的密码或浏览记录。
+   - **[2] 导入 Linux 配置**。如需无人值守自动重连，输入本人 `daemon_config.json` 的完整路径，确认后替换当前配置。导入时检查格式，保留登录请求、检测间隔、日志期限和常用请求头。文件未加密，仅当前用户可读写，切勿上传或分享。
 2. 按 **[5] 测试登录**。请在校园网需要认证时测试。当前已联网时不会主动注销或将在线状态当成验证成功。测试其他配置前可先按 **[2]** 停止守护，在门户自行下线。
-3. 按 **[1] 启动守护**。登录 macOS 后自动启动，默认每 20 秒检查一次。发现校园网认证跳转或确认校园网登录入口后才会尝试登录。只在可信校园网内启用。
+3. 按 **[1] 启动守护**。登录 macOS 后自动启动，默认每 20 秒检查一次。确认需要认证后，根据配置打开 Safari 或执行自动重连。只在可信校园网内启用。
 4. 按 **[3] 重启守护** 使修改后的 `check_interval`（秒）或 `max_log_days`（天）生效。按 **[q]** 退出面板，后台继续运行。按 **[2]** 停止并取消登录启动。
 
 ## 日志与管理命令
@@ -48,15 +47,13 @@ cd macos
 ├── netmaster                  # 终端入口
 ├── netmaster_tui.py           # 控制面板
 ├── netmaster_daemon.py        # 网络检测、认证与日志
-├── capture_payload.py         # Firefox 配置与 Linux 配置导入
+├── capture_payload.py         # Safari 登录与 Linux 配置导入
 ├── daemon_config.example.json # 配置示例
 ├── daemon_config.json         # 个人配置
 ├── netmaster.plist            # LaunchAgent 模板
 ├── ctl.sh                     # 启停与管理
 ├── uninstall.sh
 ├── .venv/                     # 私有 Python 环境
-├── geckodriver                # Firefox 模式
-├── firefox-profile/           # Firefox 独立资料
 └── logs/netmaster.log
 ```
 
@@ -64,7 +61,7 @@ cd macos
 
 ## 卸载
 
-执行 `~/.netmaster/uninstall.sh`。输入 `yes` 移除程序和启动项并保留个人数据，输入 `purge` 同时删除登录配置、独立 Firefox 资料和程序日志，其他输入取消。
+执行 `~/.netmaster/uninstall.sh`。输入 `yes` 移除程序和启动项并保留个人数据，输入 `purge` 同时删除登录配置、旧版独立浏览器资料和程序日志，其他输入取消。
 
 ## 离线测试
 

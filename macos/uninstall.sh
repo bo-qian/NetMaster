@@ -2,7 +2,7 @@
 set -eu
 dir="$HOME/.netmaster"
 [[ ! -L "$dir" && -x "$dir/ctl.sh" ]] || { echo "未找到 macOS 安装"; exit 1; }
-echo "停止守护并移除程序和命令入口。默认保留登录配置、Firefox 独立资料和日志。"
+echo "停止守护并移除程序和命令入口。默认保留登录配置、旧版浏览器资料和日志。"
 read -r -p "输入 yes 卸载，输入 purge 同时清除上述数据，其他输入取消: " answer
 case "$answer" in yes|purge) ;; *) echo "已取消"; exit 0 ;; esac
 "$dir/ctl.sh" stop

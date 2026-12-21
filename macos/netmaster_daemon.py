@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import signal
+import subprocess
 import sys
 import time
 from contextlib import contextmanager
@@ -35,7 +36,8 @@ def read_config(path=None):
         value = cfg.setdefault(key, default)
         if type(value) is not int or not 1 <= value <= limit:
             raise ValueError(f"{key} 应为 1 至 {limit} 的整数")
-    if cfg.get("mode") == "firefox":
+    if cfg.get("mode") in ("safari", "firefox"):
+        cfg["mode"] = "safari"  # 兼容旧浏览器配置，不改写用户文件
         return cfg
     body = cfg.get("login_payload")
     if not isinstance(body, str) or len(body) > 65536 or "YOUR_" in body:
@@ -118,10 +120,26 @@ def network():
     return AUTH if portal_available() else UNKNOWN
 
 
+def open_safari():
+    try:
+        subprocess.run(["/usr/bin/open", "-b", "com.apple.Safari", PORTAL],
+                       check=True, timeout=10, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("无法打开 Safari，请检查当前 macOS 登录会话") from None
+
+
+class SafariSession:
+    """同一次断线只自动打开一次门户，联网后重置。"""
+    opened = False
+
+    def prompt(self):
+        if not self.opened:
+            open_safari()
+            self.opened = True
+        return False, "断网，等待在 Safari 中完成校园网登录"
+
+
 def login(cfg):
-    if cfg.get("mode") == "firefox":
-        from capture_payload import browser_login
-        return browser_login()
     headers = {
         "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Safari/537.36",
         "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
@@ -150,22 +168,35 @@ def login(cfg):
         conn.close()
 
 
-def check(test=False):
+def check(test=False, session=None):
     with exclusive():
         cfg = read_config()
         state = network()
         if state == ONLINE:
+            if session is not None:
+                session.opened = False
             return (False, "已联网，本次未验证配置") if test else (True, ONLINE)
         if state != AUTH:
             return False, "未检测到校园网认证入口，未提交登录"
+        if cfg.get("mode") == "safari":
+            if session is not None:
+                return session.prompt()
+            open_safari()
+            if not test or not sys.stdin.isatty():
+                return False, "已打开 Safari，等待登录"
+            input("请在 Safari 中完成校园网登录，回到终端按 Enter 检测联网状态。")
+            if network() == ONLINE:
+                return True, "Safari 登录后已联网"
+            return False, "尚未确认网络恢复"
+        if session is not None:
+            session.opened = False
         logger.info("测试登录" if test else "断网，尝试自动重连")
         ok, message = login(cfg)
         if not ok:
             return False, message
-        if cfg.get("mode") != "firefox":
-            time.sleep(5)
-            if network() != ONLINE:
-                return False, "认证已通过，尚未确认网络恢复"
+        time.sleep(5)
+        if network() != ONLINE:
+            return False, "认证已通过，尚未确认网络恢复"
         return True, "登录成功，网络已恢复"
 
 
@@ -188,12 +219,13 @@ def main(action):
     signal.signal(signal.SIGINT, stop)
     interval = cfg["check_interval"]
     logger.info("守护进程启动，检测间隔 %d 秒", interval)
+    session = SafariSession()
     last = None
     day = time.localtime().tm_yday
     try:
         while True:
             try:
-                ok, message = check()
+                ok, message = check(session=session)
             except ValueError as exc:
                 ok, message = False, str(exc)
             if message != last or (not ok and "失败" in message):
@@ -211,5 +243,7 @@ def main(action):
 if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "run"))
+    except (KeyboardInterrupt, EOFError):
+        sys.exit("已取消")
     except ValueError as error:
         sys.exit(str(error))

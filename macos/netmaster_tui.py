@@ -142,8 +142,8 @@ def account():
         config = read_config()
     except ValueError as exc:
         return str(exc)
-    if config.get("mode") == "firefox":
-        return "Firefox 独立配置"
+    if config.get("mode") == "safari":
+        return "Safari 网页登录"
     uid = parse_qs(config["login_payload"])["userId"][0]
     return uid[:2] + "****" + uid[-2:] if len(uid) > 4 and uid.isalnum() else "****"
 
