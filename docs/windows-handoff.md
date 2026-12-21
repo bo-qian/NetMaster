@@ -1,8 +1,10 @@
 # NetMaster Windows 开发交接
 
-最后更新：2026-10-15（Asia/Shanghai）。每轮交流见 [开发日志](dev-log.md)，执行规则见仓库根目录 [AGENTS.md](../AGENTS.md)。
+最后更新：2026-12-21（Asia/Shanghai）。每轮交流见 [开发日志](dev-log.md)，执行规则见仓库根目录 [AGENTS.md](../AGENTS.md)。
 
-**2026-10-15 当前发布状态：** 用户已在 Partner Center 对 v2.0.1 点击手动发布。产品总览确认认证通过，状态“正在发布”，进度第 4/4 步“发布”进行中。公开商店地址 `https://apps.microsoft.com/detail/9NWH2S2M5V80` 在中国大陆区域检查时仍返回“找不到产品”；尚不能称已公开可安装。等待微软发布完成并验证实际商店页面、安装及启动后，再补正式下载链接并创建 GitHub `v2.0.1` Release；本轮未创建标签或 Release。
+**2026-12-21 发布核验**　Windows v2.0.1 已在 [Microsoft Store](https://apps.microsoft.com/detail/9NWH2S2M5V80) 上线。中国区目录和本机正式包均为 x64 `2.0.1.0`。版本源码见 [760bbd6](https://github.com/bo-qian/NetMaster/commit/760bbd64a504f39e3740c423796647a30ac170e8)，用户安装说明见 [Windows 指南](../windows/README.md)，版本变化见 [更新记录](../CHANGELOG.md)。以下送审和测试记录保留当时的状态。
+
+**2026-10-15 发布记录** 用户已在 Partner Center 对 v2.0.1 点击手动发布。产品总览确认认证通过，状态“正在发布”，进度第 4/4 步“发布”进行中。公开商店地址 `https://apps.microsoft.com/detail/9NWH2S2M5V80` 在中国大陆区域检查时仍返回“找不到产品”；尚不能称已公开可安装。等待微软发布完成并验证实际商店页面、安装及启动后，再补正式下载链接并创建 GitHub `v2.0.1` Release；本轮未创建标签或 Release。
 
 **2026-10-13 重新认证进展：** 用户明确选择先让当前 `main` 构建重新认证，不发布此前已认证的旧 `NetMaster.WinUI` 包。相同包身份和版本 `2.0.0.0` 的当前构建被预检拒绝，因为与旧包内容不同；用户决定当前构建改用 **v2.0.1** 首发。新的 x64 Store 上传包 `NetMaster_2.0.1.0_x64.msixupload` 已构建、通过包内核查和 Partner Center 预检，旧包已从当前提交移除。Submission 1 已重新提交，产品总览显示“正在认证”，第 2/4 步“预处理”；“审核通过后手动发布”选项保留。商店仍未公开，GitHub Release 未创建。新包路径及哈希见本轮开发日志。
 
@@ -20,7 +22,7 @@
 
 **首发版本原决定（2026-10-02，已被 2026-10-13 的 v2.0.1 决定取代）：** 用户确定 WinUI 重构版对外从 **v2.0.0** 开始，以区别 Python 旧版 1.0.0。商店包版本为 **2.0.0.0**，GitHub Release 标签计划为 **v2.0.0**。修正后的 x64 商店上传包已通过 Partner Center 包预检；未在本机安装或运行该版本。源码开发 manifest 和本机 `NetMaster.LocalDevelopment 1.0.0.37` 不改。
 
-**Submission 1 早期记录（最新状态以上文为准）：** 用户已在本机查看 `NetMaster.LocalDevelopment 1.0.0.37` 并确认可以进入发布准备；真实断网恢复、登录后自启、升级 / 卸载以及新构建后台组件在本机 Smart App Control 下运行仍无独立现场证据。2026-10-02 送审的是修正过安装显示名并通过包预检的旧命名 x64 `2.0.0.0`；商店资料为免费、全球所有市场、审核通过后手动发布，含简中 / 英语列表、真实日志截图、IARC 全球 3+、隐私和受限校园网络认证说明。2026-10-03 实查认证通过并进入“准备发布”，但尚未手动发布。已写 [Release 文案草稿](release-notes-v2.0.1-draft.md)。商店尚未公开，候选包未在本机安装运行。候选包路径、SHA-256 与风险详见 [发布说明](windows-release.md)。
+**Submission 1 早期记录（最新状态以上文为准）：** 用户已在本机查看 `NetMaster.LocalDevelopment 1.0.0.37` 并确认可以进入发布准备；真实断网恢复、登录后自启、升级 / 卸载以及新构建后台组件在本机 Smart App Control 下运行仍无独立现场证据。2026-10-02 送审的是修正过安装显示名并通过包预检的旧命名 x64 `2.0.0.0`；商店资料为免费、全球所有市场、审核通过后手动发布，含简中 / 英语列表、真实日志截图、IARC 全球 3+、隐私和受限校园网络认证说明。2026-10-03 实查认证通过并进入“准备发布”，但尚未手动发布。已写 [Release 文案草稿](release-notes-v2.0.1.md)。商店尚未公开，候选包未在本机安装运行。候选包路径、SHA-256 与风险详见 [发布说明](windows-release.md)。
 
 **GitHub 同步顺序：** 用户于 2026-10-02 明确要求立即合并，`feature/winui3-windows` 已快进合并并推送到 `main`（合并后指向 `a7100c6`）。后续审核要求的修订直接在 `main` 进行；旧 Python Windows 版仍在 `windows/legacy/`，Linux 版保留。`v2.0.1` 标签与 GitHub Release 尚未创建。微软认证通过后仍由用户决定手动发布；待商店安装入口实际可用，再从最终发布提交创建 `v2.0.1` Release。不能把未签名的 `.msixupload` 当成 GitHub 可安装附件。CI 已加入 `main` push 触发，但远端本次运行结果另行核实。
 

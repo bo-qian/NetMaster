@@ -1,8 +1,12 @@
 # NetMaster Windows 验证与发布
 
-**2026-10-15 当前发布状态：** 用户已手动点击发布 v2.0.1。Partner Center 产品总览显示认证通过、“正在发布”，进度第 4/4 步。公开商店链接在中国大陆区域仍返回“找不到产品”，因此尚未验证可安装。等微软发布完成后，核对公开页面、正式安装与启动，再创建 GitHub `v2.0.1` Release；当前没有正式下载公告。
+**2026-12-21 发布核验**　Windows v2.0.1 已在 [Microsoft Store](https://apps.microsoft.com/detail/9NWH2S2M5V80) 上线。中国区目录和本机正式包均为 x64 `2.0.1.0`。版本源码见 [760bbd6](https://github.com/bo-qian/NetMaster/commit/760bbd64a504f39e3740c423796647a30ac170e8)，用户安装说明见 [Windows 指南](../windows/README.md)，版本变化见 [更新记录](../CHANGELOG.md)。以下送审和测试记录保留当时的状态。
 
-**2026-10-13 当前发布状态：** 用户决定让当前 `main` 的新名称构建重新认证，旧 `NetMaster.WinUI_2.0.0.0_x64` 的“准备发布”认证已取消。当前构建重用 `2.0.0.0` 时，Partner Center 因相同包全名但内容不同而拒绝；用户决定以 **v2.0.1** 首发，商店包版本为 `2.0.1.0`。新 x64 包已构建、通过 Partner Center 预检并替换旧包，Submission 1 已重新提交；产品总览显示“正在认证”，第 2/4 步“预处理”。审核通过后仍需手动发布；目前未公开发布，也未创建 GitHub Release。2026-10-03 的旧包认证和下文早期记录仅是历史，不代表当前构建通过认证。同机 Windows Sandbox 曾实际打开新名称的开发测试 `.38` 概览页，但未验证主机旧数据迁移或真实校园网认证。
+## 送审与发布历史
+
+**2026-10-15 发布记录** 用户已手动点击发布 v2.0.1。Partner Center 产品总览显示认证通过、“正在发布”，进度第 4/4 步。公开商店链接在中国大陆区域仍返回“找不到产品”，因此尚未验证可安装。等微软发布完成后，核对公开页面、正式安装与启动，再创建 GitHub `v2.0.1` Release；当前没有正式下载公告。
+
+**2026-10-13 送审记录** 用户决定让当前 `main` 的新名称构建重新认证，旧 `NetMaster.WinUI_2.0.0.0_x64` 的“准备发布”认证已取消。当前构建重用 `2.0.0.0` 时，Partner Center 因相同包全名但内容不同而拒绝；用户决定以 **v2.0.1** 首发，商店包版本为 `2.0.1.0`。新 x64 包已构建、通过 Partner Center 预检并替换旧包，Submission 1 已重新提交；产品总览显示“正在认证”，第 2/4 步“预处理”。审核通过后仍需手动发布；目前未公开发布，也未创建 GitHub Release。2026-10-03 的旧包认证和下文早期记录仅是历史，不代表当前构建通过认证。同机 Windows Sandbox 曾实际打开新名称的开发测试 `.38` 概览页，但未验证主机旧数据迁移或真实校园网认证。
 
 **2026-10-02 重命名记录（历史）：** 当前源码项目与程序集已更名为 `windows/NetMaster/NetMaster.csproj`、`NetMaster.exe`，默认数据目录改为 `%LocalAppData%/NetMaster` 并迁移上一代 Windows 应用数据。x64 无包构建、Core 与网页脚本测试通过；独立自签名开发测试 MSIX 已生成并核查签名及包内文件，尚未安装运行。下面记载的旧包路径与哈希仅作为历史事实；后续新包已于 2026-10-13 替换并重新送审。商店 Name `BoQian.NetMaster`、Publisher 和已预留显示名保持不变。
 
@@ -10,7 +14,7 @@
 
 **首发版本：** 用户最终指定当前重构版以 **v2.0.1** 上线，与 Python 旧版 1.0.0 区分。Microsoft Store 候选 MSIX 的四段包版本为 **2.0.1.0**，第四段为 0；GitHub Release 标记和版本说明计划使用 **v2.0.1**。此前旧构建 `2.0.0.0` 已占用对应包全名，不能用同一版本提交不同内容。源码开发 manifest 与已安装的 `NetMaster.LocalDevelopment 1.0.0.37` 属于独立开发身份，不据此判断正式包的版本。后续更新必须递增商店包版本。
 
-当前顺序：等待微软完成 `2.0.1.0` 认证并按反馈修订 → 审核通过后手动发布 → 核对正式商店安装链接与实际安装运行 → 创建 GitHub `v2.0.1` Release。已准备 [Release 文案草稿](release-notes-v2.0.1-draft.md)；不得在商店可安装前将其作为正式下载公告。真实断网恢复、Windows 登录后自启、升级 / 卸载及新构建后台组件的运行策略仍未独立验证，不将构建或商店包预检等同于这些检查通过。
+[v2.0.1 发布说明](release-notes-v2.0.1.md)记录商店安装和迁移方式。真实断网恢复、Windows 登录后自启、升级 / 卸载及新构建后台组件的运行策略仍未独立验证，不将构建或商店包预检等同于这些检查通过。
 
 **旧候选包历史（2026-10-02，认证已取消）：** 产物位于本机忽略目录 `windows/NetMaster.WinUI/bin/store-packages-x64/20261002-140252-691be6ba/NetMaster.WinUI_2.0.0.0_x64.msixupload`，大小 75,749,548 字节，SHA-256 `CFBAC9323D3525C3631682CF640209CCE085BEE94EF4F6929D45539B8D118D1C`。首包因安装显示名 `NetMaster` 未预留被预检拒绝；当时的商店专用清单将 Properties 和 VisualElements 的 DisplayName 均设为已预留的 `NetMaster 校园网助手`，重建后在 Partner Center 显示包验证完成。当时的构建脚本核查 Name `BoQian.NetMaster`、Publisher `CN=3A8E9608-D9F3-48BD-BC94-F877AEC6081D`、PublisherDisplayName `Bo Qian`、Version `2.0.0.0`、Desktop 家族、运行文件与 StartupTask。源码开发身份未改。此上传包未在本机安装或运行，不能据此声称新构建后台通过 Smart App Control。
 

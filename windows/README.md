@@ -1,6 +1,12 @@
 # NetMaster Windows 版使用说明
 
-NetMaster 帮助你管理上海大学校园网连接。完成一次登录配置后，它可以定期检查网络，并在需要时尝试恢复校园网认证。应用提供连接与守护状态、网络测速和运行日志。v2.0.1 已通过 Microsoft Store 认证、正在发布；正式下载入口将在实际可用后补充。
+NetMaster 帮助你管理上海大学校园网连接。完成一次登录配置后，它可以定期检查网络，并在需要时尝试恢复校园网认证。应用提供连接与守护状态、网络测速和运行日志。
+
+## 安装与更新
+
+[从 Microsoft Store 获取 NetMaster 校园网助手](https://apps.microsoft.com/detail/9NWH2S2M5V80)（Windows x64，v2.0.1，发布者 Bo Qian）。后续更新由商店提供。
+
+从 Python 旧版切换时需要重新配置。GitHub v1.0.0 的 `NetMaster.exe` 是旧版程序。查看 [版本变化](../CHANGELOG.md) 或 [隐私说明](../docs/privacy-policy.md)。
 
 ## 首次配置
 
