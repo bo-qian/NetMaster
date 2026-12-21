@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """macOS 校园网守护和手动登录测试。"""
 import ast
+from dataclasses import dataclass
+import vault
 import fcntl
 import re
 import socket
@@ -45,6 +47,12 @@ def read_config(path=None):
         value = cfg.setdefault(key, default)
         if type(value) is not int or not 1 <= value <= limit:
             raise ValueError(f"{key} 应为 1 至 {limit} 的整数")
+    if cfg.get("mode") == "unconfigured":
+        return cfg
+    if cfg.get("mode") == "keychain":
+        if not isinstance(cfg.get("key"), str) or not re.fullmatch("[a-f0-9]{32}", cfg["key"]):
+            raise ValueError("钥匙串引用无效")
+        return cfg
     if cfg.get("mode") in ("safari", "firefox"):
         cfg["mode"] = "safari"  # 兼容旧浏览器配置，不改写用户文件
         return cfg
@@ -166,12 +174,21 @@ def connection(target, timeout, link):
     return conn
 
 
-def fetch(address, link):
+def fetch(address, link, cookies=None):
     url = urlsplit(address)
     conn = connection(url.netloc, 3, link)
     try:
-        conn.request("GET", (url.path or "/") + ("?" + url.query if url.query else ""))
+        headers = {}
+        if cookies:
+            headers["Cookie"] = "; ".join(cookies.values())
+        conn.request("GET", (url.path or "/") + ("?" + url.query if url.query else ""), headers=headers)
         response = conn.getresponse()
+        if cookies is not None:
+            for name, value in response.getheaders():
+                if name.lower() == "set-cookie":
+                    pair = value.split(";", 1)[0]
+                    if re.fullmatch(r"[A-Za-z0-9_.-]+=[!-~]{1,2048}", pair):
+                        cookies[pair.split("=", 1)[0]] = pair
         if response.status in (301, 302, 303, 307, 308):
             return response.status, response.getheader("Location") or "", ""
         body = response.read(65536).decode("latin-1") if response.status == 200 else ""
@@ -247,9 +264,7 @@ def local_config(query, link):
             or not any(params.get(k) for k in ("wlanacname", "wlanacip", "nasip"))):
         raise ValueError("认证页缺少本机的有效参数，未发送账号密码")
     user, password = local_login()
-    return {"login_payload": urlencode(dict(userId=user, password=password, service="shu",
-                                            queryString=query, operatorPwd="", operatorUserId="",
-                                            validCode=""))}
+    return manual_profile(user, password, query)
 
 
 def open_safari():
@@ -265,6 +280,7 @@ class SafariSession:
     opened = False
     retry_at = 0
     declined = False
+    profile = None
 
     def prompt(self):
         if not self.opened:
@@ -273,7 +289,159 @@ class SafariSession:
         return False, "断网，等待在 Safari 中完成校园网登录"
 
 
-def login(cfg, link=None):
+def portal_session_online():
+    base = "http://" + PORTAL_HOST + "/"
+    try:
+        _, location, body = fetch(base, None)
+        target = redirect(base, location, body)
+        return urlsplit(target).path.lower().replace("/./", "/") in (
+            "/eportal/redirectortosuccess.jsp", "/eportal/success.jsp")
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+
+
+def logout_session():
+    try:
+        status, _, body = fetch("http://" + PORTAL_HOST + "/eportal/InterFace.do?method=logout", None)
+        reply = json.loads(body)
+        return status == 200 and isinstance(reply, dict) and reply.get("result") == "success"
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+
+
+def portal_account():
+    """Only accept an explicit current-account label on the campus portal."""
+    address = "http://" + PORTAL_HOST + "/"
+    cookies = {}
+    for _ in range(5):
+        if not address or not portal_url(address):
+            break
+        try:
+            status, location, raw = fetch(address, None, cookies)
+        except (OSError, http.client.HTTPException, ValueError):
+            break
+        for encoding in ("utf-8", "gb18030"):
+            html = raw.encode("latin1").decode(encoding, "replace")
+            text = unescape(re.sub("<[^>]*>", " ", html))
+            match = re.search(r"当前登录(?:的用户名(?:为)?|账号)\s*[:：]\s*([A-Za-z0-9_.@-]{1,128})(?=\s|$)", text)
+            if match:
+                return match[1]
+        frame = re.search(r"""<i?frame\b[^>]*?\bsrc=["']([^"']+)""", raw, re.I)
+        address = redirect(address, location, raw) or (urljoin(address, frame[1]) if frame else "")
+    return None
+
+
+def prepare():
+    state, query = detect()
+    if state == AUTH:
+        return query
+    account = portal_account()
+    if not account and not portal_session_online():
+        raise ValueError("未确认校园网会话，未执行注销。请检查校园网连接。")
+    if input("将注销当前校园网连接，网络会暂时中断。继续？ [y/N] ").strip().lower() != "y":
+        return None
+    print("正在注销校园网，等待认证页面…", flush=True)
+    if account:
+        ok, _ = login({"login_payload": urlencode({"userId": account})}, logout=True)
+    else:
+        ok = logout_session()
+    if not ok:
+        raise ValueError("学校未确认下线，未提交新登录")
+    for delay in (1, 2, 4):
+        time.sleep(delay)
+        state, query = detect()
+        if state == AUTH:
+            return query
+    raise ValueError("未检测到认证页面，旧配置已保留")
+
+
+def read_secret(cfg):
+    secret = json.loads(vault.item(cfg["key"]))
+    if not isinstance(secret, dict):
+        raise ValueError("钥匙串配置格式无效")
+    if "login_payload" in secret:
+        body = secret["login_payload"]
+        fields = parse_qs(body) if isinstance(body, str) else {}
+        if not fields.get("userId") or not any(fields.get(k) for k in ("password", "pwd", "mm", "pass")):
+            raise ValueError("钥匙串登录信息不完整")
+    elif not (all(isinstance(secret.get(k), str) and secret[k] for k in ("user", "password"))
+              and isinstance(secret.get("query"), str)):
+        raise ValueError("钥匙串登录信息不完整")
+    return secret
+
+
+@dataclass(frozen=True)
+class Profile:
+    state: str
+    user: str = ""
+    storage: str = ""
+    reason: str = ""
+
+
+def profile_status():
+    try:
+        cfg = read_config()
+    except ValueError as exc:
+        if not CONFIG.exists() or is_template():
+            return Profile("未配置")
+        return Profile("配置异常", reason=str(exc))
+    mode = cfg.get("mode")
+    if mode in ("unconfigured", "safari"):
+        return Profile("未配置", storage="Safari 手动登录" if mode == "safari" else "")
+    storage = {"keychain": "macOS 钥匙串", "shunet": "本机脚本"}.get(mode, "本机配置文件")
+    try:
+        if mode == "shunet":
+            user = local_login()[0]
+        else:
+            data = read_secret(cfg) if mode == "keychain" else cfg
+            user = data.get("user") or parse_qs(data["login_payload"])["userId"][0]
+        user = "".join(ch for ch in user if ch.isprintable())[:128]
+    except (ValueError, OSError, KeyError, TypeError, IndexError):
+        return Profile("配置异常", storage=storage, reason=storage + "中的登录信息不可读或不完整")
+    try:
+        rejected = (ROOT / ".auth-rejected").read_text() == str(CONFIG.stat().st_mtime_ns)
+    except (OSError, UnicodeError):
+        rejected = False
+    if rejected:
+        return Profile("配置异常", user, storage, "最近一次使用已保存凭据认证被拒，请核对账号和密码")
+    return Profile("已配置", user, storage)
+
+
+def is_template():
+    try:
+        return json.loads(CONFIG.read_text(encoding="utf-8-sig")).get("login_payload", "").startswith("userId=YOUR_STUDENT_ID&")
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
+def record_auth(ok, message):
+    marker = ROOT / ".auth-rejected"
+    try:
+        if ok:
+            marker.unlink(missing_ok=True)
+        elif message.startswith("认证被拒"):
+            marker.write_text(str(CONFIG.stat().st_mtime_ns))
+    except OSError:
+        logger.warning("无法更新最近认证状态")
+
+
+def credentials(cfg, query, secret=None):
+    if cfg.get("mode") != "keychain":
+        return cfg
+    if secret is None:
+        secret = read_secret(cfg)
+    if "login_payload" in secret:
+        return secret
+    return manual_profile(secret["user"], secret["password"], query or secret["query"])
+
+
+def manual_profile(user, password, query):
+    return {"login_payload": urlencode(dict(userId=user, password=password, service="shu",
+                                            queryString=query, operatorPwd="", operatorUserId="",
+                                            validCode=""))}
+
+
+def login(cfg, link=None, *, logout=False):
     headers = {
         "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Safari/537.36",
         "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
@@ -285,7 +453,8 @@ def login(cfg, link=None):
     conn = None
     try:
         conn = connection(PORTAL_HOST, 10, link)
-        conn.request("POST", "/eportal/InterFace.do?method=login",
+        method = "logout" if logout else "login"
+        conn.request("POST", "/eportal/InterFace.do?method=" + method,
                      cfg["login_payload"].encode("utf-8"), headers)
         response = conn.getresponse()
         if response.status != 200:
@@ -300,7 +469,15 @@ def login(cfg, link=None):
         message = str(result.get("message", "")) if isinstance(result, dict) else ""
         if "已在线" in message or "已经在线" in message:
             return False, "账号已在线，本次无法验证登录配置"
-        return False, "登录失败，请检查配置"
+        if any(word in message for word in ("密码错误", "用户名或密码", "账号或密码", "密码不正确")):
+            return False, "认证被拒：请核对账号和密码，注意大小写"
+        if "锁定" in message:
+            return False, "认证被拒：账号已锁定，请稍后再试或联系校园网服务台"
+        if "过期" in message or "到期" in message:
+            return False, "认证被拒：账号或服务已到期"
+        if not isinstance(result, dict) or not result.get("result"):
+            return False, "认证服务响应格式异常"
+        return False, "认证被拒：学校未明确说明原因，请检查账号、密码和服务权限"
     except (OSError, ValueError, http.client.HTTPException):
         return False, "认证服务不可用或响应格式异常"
     finally:
@@ -311,20 +488,48 @@ def login(cfg, link=None):
 def check(test=False, session=None):
     with exclusive():
         cfg = read_config()
+        if cfg.get("mode") == "unconfigured":
+            return False, "未配置，请按 [6] 配置登录"
+        if session is not None and session.profile != cfg.get("key"):
+            session.profile = cfg.get("key")
+            session.declined = session.opened = False
+            session.retry_at = 0
         local = cfg.get("mode") == "shunet"
         link = interface_link(cfg) if local else None
         if local and not link:
             return False, "未接入已绑定的校园网线路，未发送登录信息"
-        if local:
+        secret = None
+        reconnect_test = test and cfg.get("mode") == "keychain"
+        if reconnect_test:
+            # Hold the login lock through logout, authentication and verification.
+            secret = read_secret(cfg)
+            print("[1/3] 钥匙串凭据可读。正在检查校园网状态…", flush=True)
+            query = prepare()
+            if query is None:
+                return False, "已取消测试，未注销当前连接"
+            state = AUTH
+            print("[2/3] 已确认需要认证，正在用钥匙串凭据重连…", flush=True)
+        elif local:
             state, query = detect(link)
         else:
-            state, query = network(), ""
+            state, query = detect() if cfg.get("mode") == "keychain" else (network(), "")
         if state == ONLINE:
             if session is not None:
                 session.opened = False
                 session.retry_at = 0
                 session.declined = False
+            if test and cfg.get("mode") not in ("safari", "shunet"):
+                if not portal_account():
+                    return False, "未确认校园网在线账号，未提交测试"
+                result = login(credentials(cfg, ""))
+                record_auth(*result)
+                return result
             return (False, "已联网，本次未验证配置") if test else (True, ONLINE)
+        if test and state == PORTAL_ONLY and cfg.get("mode") not in ("safari", "shunet"):
+            if portal_account():
+                result = login(credentials(cfg, ""))
+                record_auth(*result)
+                return result
         if state == UNKNOWN:
             return False, "暂时无法连接外网或认证入口，请检查网线、Wi-Fi 与校园网连接"
         if state == PORTAL_ONLY and not (cfg.get("mode") == "safari" and test):
@@ -344,14 +549,20 @@ def check(test=False, session=None):
                 return False, "认证未通过，已暂停重试。请核对配置后重启守护"
             if time.monotonic() < session.retry_at:
                 return False, "等待网络恢复，暂不重复认证"
+        cfg = credentials(cfg, query, secret)
         if local:
             cfg = local_config(query, link)
         if session is not None:
             session.retry_at = time.monotonic() + 90
         logger.info("测试登录" if test else "断网，尝试自动重连")
         ok, message = login(cfg, link)
+        record_auth(ok, message)
+        if reconnect_test:
+            if not ok:
+                return False, "重连测试未通过：" + message
+            print("[3/3] 校园网认证成功，正在检查外网…", flush=True)
         if not ok and "已在线" not in message:
-            if session is not None and message == "登录失败，请检查配置":
+            if session is not None and message.startswith("认证被拒"):
                 session.declined = True
             return False, message
         for wait in (2, 4):
@@ -362,6 +573,8 @@ def check(test=False, session=None):
                     session.retry_at = 0
                 if not ok:
                     return not test, "当前已联网，未验证本次登录"
+                if reconnect_test:
+                    return True, "重连测试通过：钥匙串登录成功，外网已恢复"
                 return True, "登录成功，网络已恢复"
         return False, "尚未确认外网恢复，将继续检测" if session is not None else "尚未确认外网恢复"
 
@@ -372,6 +585,9 @@ def main(action):
     if cfg.get("mode") == "shunet" and action == "validate":
         local_login()
     if action == "validate":
+        if cfg.get("mode") == "unconfigured":
+            raise ValueError("请按 [6] 配置登录")
+        credentials(cfg, "")
         return 0
     init_log(cfg["max_log_days"])
     if action in ("check", "test"):

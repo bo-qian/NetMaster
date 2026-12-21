@@ -126,28 +126,108 @@ class NetworkTests(unittest.TestCase):
             self.assertEqual(launch.call_count, 2)
         self.assertFalse(self.server.posts)
 
-    def test_safari_config(self):
-        with patch.object(setup, "network", side_effect=[nm.AUTH, nm.ONLINE]), \
-                patch.object(setup, "open_safari") as launch, \
-                patch("builtins.input", side_effect=["1", "", "y"]), patch("builtins.print"):
-            setup.configure()
-        launch.assert_called_once()
-        self.assertEqual(nm.read_config(), {"mode": "safari", "check_interval": 20, "max_log_days": 7})
-        self.assertIn("Safari", tui.account())
+    def test_identity_prefers_portal(self):
+        with patch.object(tui, "portal_account", return_value="demo"), patch.object(tui, "read_secret") as secret:
+            self.assertEqual(tui.identity(nm.ONLINE), ("在线账号", "demo"))
+            secret.assert_not_called()
 
-    def test_safari_failure_preserves_import(self):
+    def test_identity_fallback(self):
+        self.keychain_fixture()
+        with patch.object(tui, "portal_account", return_value=None):
+            self.assertEqual(tui.identity(nm.ONLINE), ("配置账号", "demo"))
+        self.assertNotIn("\x1b", tui.fit("demo\x1b", 10))
+
+    def test_log_tail(self):
+        with patch.object(tui, "LOG", nm.LOG):
+            self.assertEqual(len(tui.recent_logs()), 3)
+            nm.LOG.write_text("old\n[1] A\n[2] B\n[3] C\n")
+            rows = tui.recent_logs()
+            self.assertEqual(len(rows), 3)
+            self.assertNotIn("old", "".join(rows))
+            self.assertTrue(rows[-1].endswith("C"))
+
+    def test_home_links(self):
+        with patch("builtins.print") as output:
+            tui.draw_links()
+        self.assertEqual(output.call_count, 2)
+        for call, url in zip(output.call_args_list, ["https://github.com/bo-qian/NetMaster",
+                                                     "https://github.com/bo-qian"]):
+            self.assertIn("\033]8;;" + url + "\033\\", call.args[0])
+            self.assertIn("\033]8;;\033\\", call.args[0])
+        self.assertIn("Bo Qian", output.call_args.args[0])
+
+    def test_link_hitboxes(self):
+        from os import terminal_size
+        size = terminal_size((80, 24))
+        self.assertEqual(tui.click_target(15, 16, 24, 2, size), "g")
+        self.assertEqual(tui.click_target(21, 17, 24, 2, size), "a")
+        self.assertFalse(tui.click_target(21, 18, 24, 2, size))
+        self.assertFalse(tui.click_target(12, 16, 24, 2, size))
+
+    def test_empty_menu(self):
+        setup.save({"mode": "unconfigured"})
+        with patch("builtins.input", return_value="2") as ask, patch("builtins.print"), \
+                patch.object(setup.subprocess, "run") as stop:
+            setup.configure()
+            self.assertNotIn("[2]", ask.call_args.args[0])
+            stop.assert_not_called()
+        self.assertEqual(set(tui.disabled_actions(nm.profile_status(), "守护已停止")), set("1235"))
+        self.assertEqual(set(tui.disabled_actions(nm.profile_status(), "守护运行中")), set("135"))
+
+    def test_active_menu(self):
+        profile = nm.profile_status()
+        self.assertEqual(profile.user, "testuser")
+        self.assertEqual(set(tui.disabled_actions(profile, "守护已停止")), set("23"))
+        self.assertEqual(set(tui.disabled_actions(profile, "守护运行中")), {"1"})
+        self.assertEqual(set(tui.disabled_actions(profile, "守护已加载，进程未运行")), {"3"})
+
+    def test_damaged_profile(self):
+        nm.CONFIG.write_text("{")
+        self.assertEqual(nm.profile_status().state, "配置异常")
+        self.keychain_fixture().side_effect = ValueError("locked")
+        self.assertIn("不可读", nm.profile_status().reason)
+
+    def test_rejection_only_for_saved_profile(self):
+        self.server.reply = json.dumps({"result":"fail","message":"密码错误"}).encode()
+        with self.assertRaisesRegex(ValueError, "大小写"):
+            setup.verify(self.cfg)
+        self.assertEqual(nm.profile_status().state, "已配置")
+        self.server.status = 302
+        self.assertFalse(nm.check()[0])
+        self.assertEqual(nm.profile_status().state, "配置异常")
+        setup.save({"mode": "unconfigured"})
+        self.assertEqual(nm.profile_status().state, "未配置")
+
+    def test_stop_failure_preserves_profile(self):
         before = nm.CONFIG.read_bytes()
-        with patch.object(setup, "network", side_effect=[nm.AUTH, nm.UNKNOWN]), \
-                patch.object(setup, "open_safari"), patch("builtins.input", return_value=""), \
-                self.assertRaises(ValueError):
-            setup.configure_safari()
+        with patch.object(setup.subprocess, "run") as stop, patch("builtins.print"), \
+                patch("builtins.input", side_effect=["2", "y"]), self.assertRaisesRegex(ValueError, "停止守护"):
+            stop.return_value.returncode = 1
+            setup.configure()
         self.assertEqual(nm.CONFIG.read_bytes(), before)
 
-    def test_safari_online_no_logout(self):
+    def test_config_menu(self):
+        with patch("builtins.input", return_value="q") as ask:
+            setup.configure()
+        self.assertEqual(ask.call_args.args[0].splitlines()[:-1],
+                         ["[1] 重新配置登录", "[2] 清除登录配置", "[q] 返回"])
+
+    def test_native_failure_preserves_import(self):
+        before = nm.CONFIG.read_bytes()
+        with patch.object(setup, "native_login", side_effect=ValueError) as launch, patch("builtins.print"), \
+                patch("builtins.input", side_effect=["1", ""]), self.assertRaises(ValueError):
+            setup.configure()
+        launch.assert_called_once()
+        self.assertEqual(nm.CONFIG.read_bytes(), before)
+
+    def test_native_online_decline(self):
         self.server.status = 204
-        with patch.object(setup, "open_safari") as launch, patch("builtins.print"):
-            self.assertEqual(setup.configure_safari()["mode"], "safari")
+        with patch.object(setup, "native_login") as launch, patch("builtins.print"), \
+                patch.object(nm, "portal_account", return_value="demo"), \
+                patch("builtins.input", side_effect=["1", "n"]):
+            setup.configure()
         launch.assert_not_called()
+        self.assertFalse(self.server.posts)
 
     def test_legacy_browser_mode(self):
         setup.save({"mode": "firefox", "check_interval": 30})
@@ -227,11 +307,10 @@ class NetworkTests(unittest.TestCase):
             self.assertEqual(detect.call_count, 1)
         self.assertFalse(self.server.posts)
 
-    def test_linux_import_rejects_local_binding(self):
+    def test_cancel_clear_preserves_binding(self):
         self.bind_script()
-        with patch("builtins.input", side_effect=["2", str(nm.CONFIG)]):
-            with self.assertRaisesRegex(ValueError, "Linux"):
-                setup.configure()
+        with patch("builtins.input", side_effect=["2", "n"]):
+            setup.configure()
         self.assertEqual(nm.read_config()["mode"], "shunet")
 
     def test_no_login_on_unbound_network(self):
@@ -273,6 +352,188 @@ class NetworkTests(unittest.TestCase):
         with patch.object(nm, "fetch", return_value=(302, "http://10.10.9.9.example.org/eportal/index.jsp", "")):
             self.assertFalse(nm.check()[0])
         self.assertFalse(self.server.posts)
+
+
+    def test_online_new_profile(self):
+        self.server.status = 204
+        self.server.location += "?wlanuserip=127.0.0.1"
+        self.server.portal = True
+        original = nm.login
+
+        def submit(cfg, *args, **kwargs):
+            result = original(cfg, *args, **kwargs)
+            if kwargs.get("logout"):
+                self.server.status = 302
+            return result
+
+        setup.save({"mode": "safari"})
+        store = {}
+
+        def item(key, add=None, delete=False):
+            if delete:
+                del store[key]
+            elif add:
+                store[key] = add
+            else:
+                return store[key]
+
+        fields = dict(user="fixture", password="dummy+", save=True)
+        with patch.object(nm.vault, "item", side_effect=item), \
+                patch.object(nm, "portal_account", return_value="fixture"), \
+                patch.object(nm, "login", side_effect=submit), \
+                patch("builtins.input", side_effect=["1", "y", "n", "2", "y"]), \
+                patch.object(setup, "native_login", return_value=fields) as launch, patch("builtins.print"):
+            setup.configure()
+            self.assertEqual(nm.read_config()["mode"], "keychain")
+            self.assertNotIn("dummy", nm.CONFIG.read_text())
+            self.assertEqual(len(self.server.posts), 2)
+            self.assertEqual(self.server.posts[0][2], b"userId=fixture")
+            self.assertTrue(self.server.posts[0][0].endswith("logout"))
+            self.assertIn(b"password=dummy%2B", self.server.posts[1][2])
+            launch.assert_called_once()
+            self.server.status = 302
+            self.assertTrue(nm.check(session=nm.SafariSession())[0])
+            with patch.object(setup.subprocess, "run") as stop:
+                stop.return_value.returncode = 0
+                setup.configure()
+                stop.assert_called_once_with([str(nm.ROOT / "ctl.sh"), "stop"])
+            self.assertFalse(store)
+            self.assertFalse(nm.check()[0])
+            self.assertIn("未配置", tui.account())
+
+    def test_native_cancel(self):
+        before = nm.CONFIG.read_bytes()
+        with patch.object(setup, "native_login", return_value=None), patch("builtins.print"), \
+                patch("builtins.input", return_value="1"):
+            self.assertFalse(setup.configure())
+        self.assertFalse(self.server.posts)
+        self.assertEqual(before, nm.CONFIG.read_bytes())
+
+    def test_native_one_time(self):
+        before = nm.CONFIG.read_bytes()
+        data = dict(user="fixture", password="dummy", save=False)
+        with patch.object(setup, "native_login", return_value=data), patch("builtins.print"), \
+                patch("builtins.input", return_value="1"), patch.object(nm.vault, "item") as vault:
+            self.assertFalse(setup.configure())
+            vault.assert_not_called()
+        self.assertEqual(len(self.server.posts), 1)
+        self.assertEqual(before, nm.CONFIG.read_bytes())
+
+    def test_native_rejected_no_write(self):
+        self.server.reply = b'{"result":"fail"}'
+        before = nm.CONFIG.read_bytes()
+        data = dict(user="fixture", password="dummy", save=True)
+        with patch.object(setup, "native_login", return_value=data), patch("builtins.print"), \
+                patch("builtins.input", return_value="1"), patch.object(nm.vault, "item") as vault:
+            with self.assertRaises(ValueError):
+                setup.configure()
+            vault.assert_not_called()
+        self.assertEqual(before, nm.CONFIG.read_bytes())
+
+    def keychain_fixture(self):
+        setup.save({"mode": "keychain", "key": "a" * 32})
+        secret = json.dumps(dict(user="demo", password="fixture", query="stale")).encode()
+        change = patch.object(nm.vault, "item", return_value=secret)
+        self.addCleanup(change.stop)
+        return change.start()
+
+    def test_reconnect_from_online(self):
+        vault = self.keychain_fixture()
+        before = nm.CONFIG.read_bytes()
+        self.server.status = 204
+        original = nm.login
+
+        def submit(cfg, *args, **kwargs):
+            with self.assertRaisesRegex(ValueError, "正在配置"):
+                nm.check(session=nm.SafariSession())
+            result = original(cfg, *args, **kwargs)
+            if kwargs.get("logout"):
+                self.server.status = 302
+                self.server.location += "?fresh=1"
+            return result
+
+        with patch.object(nm, "portal_account", return_value="demo"), patch("builtins.input", return_value="y"), \
+                patch.object(nm, "login", side_effect=submit), patch("builtins.print"):
+            ok, message = nm.check(test=True)
+        self.assertTrue(ok, message)
+        self.assertIn("测试通过", message)
+        self.assertEqual([p[0].split("=")[-1] for p in self.server.posts], ["logout", "login"])
+        self.assertIn(b"fresh%3D1", self.server.posts[1][2])
+        self.assertEqual(before, nm.CONFIG.read_bytes())
+        vault.assert_called_once()
+
+    def test_reconnect_cancel(self):
+        self.keychain_fixture()
+        self.server.status = 204
+        with patch.object(nm, "portal_account", return_value="demo"), patch("builtins.input", return_value="n"), \
+                patch("builtins.print"):
+            self.assertIn("取消", nm.check(test=True)[1])
+        self.assertFalse(self.server.posts)
+
+    def test_reconnect_unreadable(self):
+        self.keychain_fixture().side_effect = ValueError("locked")
+        with patch.object(nm, "detect") as detect, self.assertRaises(ValueError):
+            nm.check(test=True)
+        detect.assert_not_called()
+        self.assertFalse(self.server.posts)
+
+    def test_reconnect_already_online_is_not_success(self):
+        self.keychain_fixture()
+        self.server.reply = json.dumps({"message": "已经在线"}).encode()
+        with patch("builtins.print"):
+            self.assertFalse(nm.check(test=True)[0])
+        self.assertEqual(len(self.server.posts), 1)
+
+    def test_reconnect_requires_internet(self):
+        self.keychain_fixture()
+        self.server.restore = False
+        with patch("builtins.print"):
+            self.assertFalse(nm.check(test=True)[0])
+        self.assertEqual(len(self.server.posts), 1)
+
+    def test_session_logout_without_account(self):
+        with patch.object(nm, "detect", side_effect=[(nm.ONLINE, ""), (nm.AUTH, "query")]), \
+                patch.object(nm, "portal_account", return_value=None), patch("builtins.input", return_value="y"), \
+                patch.object(nm, "fetch", side_effect=[(302, "/eportal/success.jsp", ""), (200, "", '{"result":"success"}')]) as get:
+            self.assertEqual(nm.prepare(), "query")
+            self.assertTrue(get.call_args.args[0].endswith("method=logout"))
+
+    def test_decline_logout(self):
+        self.server.status = 204
+        with patch.object(nm, "portal_account", return_value="demo"), patch("builtins.input", return_value="n"):
+            self.assertIsNone(nm.prepare())
+        self.assertFalse(self.server.posts)
+
+    def test_portal_frame(self):
+        html = "当前登录的用户名：<span>demo</span>".encode().decode("latin1")
+        with patch.object(nm, "fetch", side_effect=[(200, "", '<iframe src="/frame">'), (200, "", html)]):
+            self.assertEqual(nm.portal_account(), "demo")
+        with patch.object(nm, "fetch", return_value=(200, "", '<iframe src="http://bad.invalid/">')) as get:
+            self.assertIsNone(nm.portal_account())
+            self.assertEqual(get.call_count, 1)
+
+    def test_online_reply_never_confirms_candidate(self):
+        self.server.reply = json.dumps({"message": "已经在线"}).encode()
+        before = nm.CONFIG.read_bytes()
+        with self.assertRaisesRegex(ValueError, "无法验证"):
+            setup.verify(self.cfg)
+        self.assertEqual(before, nm.CONFIG.read_bytes())
+
+    def test_failure_preserves_previous(self):
+        before = nm.CONFIG.read_bytes()
+        with patch.object(nm.vault, "item", return_value=json.dumps(self.cfg).encode()) as vault, patch.object(setup, "save", side_effect=OSError), \
+                self.assertRaises(OSError):
+            setup.replace_profile({}, {}, self.cfg)
+        self.assertEqual(vault.call_count, 3)
+        self.assertTrue(vault.call_args.kwargs["delete"])
+        self.assertEqual(before, nm.CONFIG.read_bytes())
+
+    def test_logout_not_effective(self):
+        self.server.status = 204
+        with patch.object(nm, "portal_account", return_value="fixture"), patch("builtins.input", return_value="y"), \
+                self.assertRaisesRegex(ValueError, "未检测到"):
+            nm.prepare()
+        self.assertEqual(len(self.server.posts), 1)
 
 
 if __name__ == "__main__":

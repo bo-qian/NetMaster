@@ -15,6 +15,11 @@ if [[ ! -x "$dir/.venv/bin/python3" ]]; then
     python3 -m venv "$dir/.venv"
 fi
 
+# 编译失败时不触碰原程序和正在运行的守护。
+build=$(mktemp -d)
+trap 'rm -f "$build/NetMasterLogin"; rmdir "$build"' EXIT
+xcrun swiftc Login.swift -o "$build/NetMasterLogin"
+
 # 复用原启动项名称，升级时只恢复此前正在使用的守护。
 label=io.github.bo-qian.NetMaster
 resume=no
@@ -23,7 +28,8 @@ if launchctl print "gui/$UID/$label" >/dev/null 2>&1; then
     resume=yes
 fi
 rm -f "$HOME/Library/LaunchAgents/$label.plist"
-for file in netmaster_daemon.py netmaster_tui.py capture_payload.py netmaster.plist daemon_config.example.json; do
+install -m 700 "$build/NetMasterLogin" "$dir/NetMasterLogin"
+for file in netmaster_daemon.py vault.py netmaster_tui.py capture_payload.py netmaster.plist daemon_config.example.json; do
     install -m 600 "$file" "$dir/$file"
 done
 for file in netmaster ctl.sh uninstall.sh; do install -m 700 "$file" "$dir/$file"; done

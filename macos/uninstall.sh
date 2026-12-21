@@ -19,11 +19,22 @@ for name in sys.argv[1:]:
             path.write_bytes(b''.join(kept))
 PY
 cd "$dir"
-rm -f netmaster geckodriver netmaster_tui.py netmaster_daemon.py capture_payload.py ctl.sh \
+if [[ $answer = purge && -f daemon_config.json ]]; then
+    .venv/bin/python3 -B - <<'END'
+import netmaster_daemon as nm
+try:
+    cfg = nm.read_config()
+except ValueError:
+    cfg = {}
+if cfg.get("mode") == "keychain":
+    nm.vault.item(cfg["key"], delete=True)
+END
+fi
+rm -f NetMasterLogin netmaster geckodriver netmaster_tui.py vault.py netmaster_daemon.py capture_payload.py ctl.sh \
     daemon_config.example.json netmaster.plist .login.lock uninstall.sh
 rm -rf .venv __pycache__
 if [[ $answer = purge ]]; then
-    rm -f daemon_config.json logs/netmaster.log logs/netmaster.log.1
+    rm -f .auth-rejected daemon_config.json logs/netmaster.log logs/netmaster.log.1
     rm -rf firefox-profile
     rmdir logs 2>/dev/null || true
 fi
