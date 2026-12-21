@@ -46,7 +46,7 @@ class NetworkTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         for target, kwargs in [
             (nm, dict(ROOT=root, CONFIG=root / "config.json", PORTAL_HOST=address,
-                      PROBE=address, LOG=root / "netmaster.log")),
+                      PROBE=address, APPLE_PROBE="http://" + address + "/apple", LOG=root / "netmaster.log")),
             (setup, dict(ROOT=root, CONFIG=root / "config.json")),
             (nm.time, dict(sleep=lambda _: None)),
         ]:
@@ -166,6 +166,113 @@ class NetworkTests(unittest.TestCase):
         nm.prune_logs(7)
         self.assertNotIn("旧", nm.LOG.read_text())
         self.assertIn("新", nm.LOG.read_text())
+
+    def test_apple_probe_when_primary_fails(self):
+        with patch.object(nm, "fetch", side_effect=[OSError(), (200, "", "<BODY>Success</BODY>")]):
+            self.assertEqual(nm.network(), nm.ONLINE)
+
+    def test_portal_intermediate_and_javascript(self):
+        base = "http://" + nm.PORTAL_HOST
+        query = "wlanuserip=192.0.2.8&wlanacname=campus"
+        replies = [OSError(), (503, "", ""), (302, "/eportal/redirectortosuccess.jsp", ""),
+                   (200, "", "top.location.href='" + base + "/eportal/index.jsp?" + query + "';")]
+        with patch.object(nm, "fetch", side_effect=replies):
+            self.assertEqual(nm.detect(("en5", "192.0.2.8")), (nm.AUTH, query))
+
+    def test_online_portal_without_internet_is_not_login(self):
+        replies = [OSError(), OSError(), (302, "/eportal/redirectortosuccess.jsp", ""),
+                   (302, "/eportal/./success.jsp?userIndex=dummy", "")]
+        with patch.object(nm, "fetch", side_effect=replies):
+            self.assertEqual(nm.network(), nm.PORTAL_ONLY)
+        self.assertFalse(self.server.posts)
+
+    def bind_script(self):
+        cfg = dict(mode="shunet", interface="en5", router="192.0.2.1", subnet="192.0.2.0/24")
+        setup.save(cfg)
+        origin = nm.ROOT / "demo.py"
+        origin.write_text("def login_shunet_auto():\n"
+                          "    USERNAME='fictional'\n"
+                          "    PASSWORD='sample&+word'\n"
+                          "    QUERY_STRING='stale'\n"
+                          "    POST_URL='http://10.10.9.9/eportal/InterFace.do?method=login'\n"
+                          "raise RuntimeError('must never execute')\n")
+        origin.chmod(0o600)
+        item = patch.object(nm, "LOGIN_FILE", origin)
+        item.start()
+        self.addCleanup(item.stop)
+        return ("en5", "192.0.2.8")
+
+    def test_automatic_uses_current_query_without_storing_credentials(self):
+        link = self.bind_script()
+        q = "wlanuserip=192.0.2.8&wlanacname=campus&url=http%3A%2F%2Fexample.org%2F"
+        with patch.object(nm, "interface_link", return_value=link), \
+                patch.object(nm, "detect", side_effect=[(nm.AUTH, q), (nm.ONLINE, "")]), \
+                patch.object(nm, "connection", side_effect=lambda h, t, l: nm.http.client.HTTPConnection(h,timeout=t)):
+            self.assertTrue(nm.check(session=nm.SafariSession())[0])
+        post = nm.parse_qs(self.server.posts[0][2].decode())
+        self.assertEqual(post['queryString'], [q])
+        self.assertEqual(post['password'], ['sample&+word'])
+        self.assertNotIn('fictional', nm.CONFIG.read_text())
+        self.assertNotIn('sample', nm.CONFIG.read_text())
+        self.assertIn('自动登录', tui.account())
+
+    def test_panel_shows_guard_line_without_login(self):
+        link = self.bind_script()
+        with patch.object(tui, "interface_link", return_value=link) as get_link, \
+                patch.object(tui, "detect", return_value=(nm.AUTH, "dummy")) as detect:
+            self.assertEqual(tui.connection_status(), nm.AUTH)
+            detect.assert_called_once_with(link)
+            get_link.return_value = None
+            self.assertIn("未接入", tui.connection_status())
+            self.assertEqual(detect.call_count, 1)
+        self.assertFalse(self.server.posts)
+
+    def test_linux_import_rejects_local_binding(self):
+        self.bind_script()
+        with patch("builtins.input", side_effect=["2", str(nm.CONFIG)]):
+            with self.assertRaisesRegex(ValueError, "Linux"):
+                setup.configure()
+        self.assertEqual(nm.read_config()["mode"], "shunet")
+
+    def test_no_login_on_unbound_network(self):
+        self.bind_script()
+        with patch.object(nm, "interface_link", return_value=None), patch.object(nm, "local_login") as read:
+            self.assertFalse(nm.check()[0])
+            read.assert_not_called()
+        self.assertFalse(self.server.posts)
+
+    def test_no_login_on_foreign_gateway_or_invalid_dhcp(self):
+        self.bind_script()
+        for val in ("192.0.2.254", "invalid"):
+            with patch.object(nm.subprocess, "check_output", side_effect=["192.0.2.8", val]):
+                self.assertIsNone(nm.interface_link(nm.read_config()))
+
+    def test_stale_portal_params_never_load_password(self):
+        link = self.bind_script()
+        with patch.object(nm, "local_login") as read:
+            for params in ("", "wlanuserip=192.0.2.9&nasip=example", "wlanuserip=192.0.2.8"):
+                with self.assertRaises(ValueError):
+                    nm.local_config(params, link)
+            read.assert_not_called()
+
+    def test_bad_source_refused(self):
+        self.bind_script()
+        nm.LOGIN_FILE.write_text("def login_shunet_auto():\n    USERNAME='sample'\n")
+        with self.assertRaises(ValueError):
+            nm.local_login()
+
+    def test_no_repeated_rejections(self):
+        self.server.restore = False
+        self.server.reply = b'{"result":"fail"}'
+        session = nm.SafariSession()
+        self.assertFalse(nm.check(session=session)[0])
+        self.assertFalse(nm.check(session=session)[0])
+        self.assertEqual(len(self.server.posts), 1)
+
+    def test_no_post_on_redirect_outside_portal(self):
+        with patch.object(nm, "fetch", return_value=(302, "http://10.10.9.9.example.org/eportal/index.jsp", "")):
+            self.assertFalse(nm.check()[0])
+        self.assertFalse(self.server.posts)
 
 
 if __name__ == "__main__":

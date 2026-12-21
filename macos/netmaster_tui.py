@@ -8,7 +8,7 @@ import unicodedata
 from collections import deque
 from urllib.parse import parse_qs
 
-from netmaster_daemon import ROOT, LOG, ONLINE, network, read_config
+from netmaster_daemon import ROOT, LOG, ONLINE, detect, interface_link, network, read_config
 
 CTL = str(ROOT / "ctl.sh")
 REPO_URL = "https://github.com/bo-qian/NetMaster"
@@ -144,8 +144,21 @@ def account():
         return str(exc)
     if config.get("mode") == "safari":
         return "Safari 网页登录"
+    if config.get("mode") == "shunet":
+        return "本机脚本 · 校园网自动登录"
     uid = parse_qs(config["login_payload"])["userId"][0]
     return uid[:2] + "****" + uid[-2:] if len(uid) > 4 and uid.isalnum() else "****"
+
+
+def connection_status():
+    try:
+        config = read_config()
+    except ValueError:
+        return network()
+    if config.get("mode") != "shunet":
+        return network()
+    link = interface_link(config)
+    return detect(link)[0] if link else "未接入已绑定的校园网线路"
 
 
 def draw_status():
@@ -154,9 +167,9 @@ def draw_status():
     for line in status.stdout.splitlines():
         color = C_GREEN if "运行中" in line or "已启用" in line else C_YELLOW
         print(f"  {color}{line}{C_RESET}")
-    state = network()
+    state = connection_status()
     print(f"  网络连接  {C_GREEN if state == ONLINE else C_YELLOW}{state}{C_RESET}")
-    print(f"  登录账号  {account()}\n  {C_DIM}{REPO_URL}{C_RESET}")
+    print(f"  登录方式  {account()}\n  {C_DIM}{REPO_URL}{C_RESET}")
     if LOG.is_file():
         with LOG.open(encoding="utf-8", errors="replace") as stream:
             for line in deque(stream, 3):

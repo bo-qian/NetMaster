@@ -49,11 +49,18 @@ def configure():
     elif choice == "2":
         path = Path(input("本人 daemon_config.json 路径：").strip()).expanduser()
         cfg = read_config(path)
-        if cfg.get("mode") == "safari":
+        if cfg.get("mode") in ("safari", "shunet"):
             raise ValueError("请选择包含登录信息的 Linux 配置")
         print("将保存到当前用户私有目录，文件内容未加密。")
     else:
         return
+    if CONFIG.exists():
+        try:
+            current = read_config()
+        except ValueError:
+            current = {}
+        if current.get("mode") == "shunet":
+            print("替换后将取消本机脚本自动登录和当前校园网线路绑定。")
     if cfg and input("确认替换当前配置文件？[y/N] ").lower() == "y":
         save(cfg)
         print("已保存。按 [1] 启动守护，已在运行时可按 [3] 重启。")
