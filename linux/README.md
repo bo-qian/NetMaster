@@ -5,7 +5,7 @@
 ## 一键安装
 
 ```bash
-git clone git@github.com:bo-qian/NetMaster.git
+git clone https://github.com/bo-qian/NetMaster.git
 cd NetMaster/linux
 ./install.sh
 ```
@@ -15,7 +15,7 @@ cd NetMaster/linux
 ## 使用流程
 
 1. **抓取凭证** — 在 TUI 面板按 `[6]`，打开 Firefox 手动登录一次，脚本会自动截获浏览器发出的加密登录请求并保存为凭证，无需手动输入密码
-2. **测试登录** — 按 `[5]` 验证凭证有效
+2. **测试登录** — 按 `[5]` 使用已保存的配置测试登录。测试不会主动注销当前连接。如果显示“账号已在线”，本次结果无法确认断线后能否重新登录。
 3. **启动守护** — 按 `[1]`，后台每 20 秒检测一次网络，断网自动重连
 
 ## 日志查看
