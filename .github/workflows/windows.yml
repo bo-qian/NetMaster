@@ -2,8 +2,18 @@ name: Windows validation
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - '.github/**/*.md'
+      - 'docs/**'
+      - 'assets/screenshots/**'
   pull_request:
-    paths: ['windows/**', 'tools/**', 'assets/branding/**', '.github/workflows/windows.yml']
+    paths:
+      - 'windows/**'
+      - 'tools/**'
+      - 'assets/branding/**'
+      - '.github/workflows/windows.yml'
+      - '!**/*.md'
   workflow_dispatch:
 permissions:
   contents: read
