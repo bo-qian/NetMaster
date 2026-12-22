@@ -6,6 +6,7 @@ import time
 import uuid
 
 import netmaster_daemon as nm
+import netmaster_tui as ui
 import vault
 import os
 import sys
@@ -28,11 +29,11 @@ def save(cfg):
 
 
 def confirm(prompt):
-    return input(prompt + " [y/N] ").strip().lower() == "y"
+    return ui.prompt(prompt + " [y/N]").lower() == "y"
 
 
-def native_login():
-    result = subprocess.run([str(ROOT / "NetMasterLogin")], input=b"", stdout=subprocess.PIPE,
+def native_login(username=""):
+    result = subprocess.run([str(ROOT / "NetMasterLogin")], input=username.encode(), stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL)
     if result.returncode == 1:
         return None
@@ -50,13 +51,16 @@ def native_login():
 
 def verify(candidate):
     ok, message = nm.login(candidate)
+    nm.debug.info("账号验证结果 %s", message)
     if not ok:
+        nm.logger.info("账号验证失败，%s", message)
         raise ValueError(message)
     for delay in (1, 2, 4):
         time.sleep(delay)
         if network() == ONLINE:
             print("认证成功，外网连接已恢复。")
             return
+    nm.logger.info("账号验证失败，学校已接受登录，外网仍不可用")
     raise ValueError("学校已接受登录，但未确认外网恢复，旧配置已保留")
 
 
@@ -70,7 +74,8 @@ def replace_profile(previous, cfg, secret=None):
         try:
             if vault.item(key) != data:
                 raise ValueError("钥匙串回读失败，旧配置已保留")
-            save(dict(cfg, mode="keychain", key=key))
+            keys = [k for k in cfg.get("accounts", []) if k != previous.get("key")]
+            save(dict(cfg, mode="keychain", key=key, accounts=keys + [key]))
         except (Exception, KeyboardInterrupt):
             try:
                 active = read_config().get("key") == key
@@ -86,20 +91,22 @@ def replace_profile(previous, cfg, secret=None):
             print("旧钥匙串项目未删除，请在钥匙串访问中检查 NetMaster。")
 
 
-def configure():
+def legacy_configure():
     profile = nm.profile_status()
     managed = profile.state != "未配置"
-    print("\n  登录配置")
-    print(f"  配置状态    {profile.state}")
-    if profile.user:
-        print(f"  登录账号    {profile.user}")
-    if profile.storage:
-        print(f"  凭据来源    {profile.storage}")
-    if profile.reason:
-        print(f"  异常原因    {profile.reason}")
-    print(f"  网络连接    {network()}\n")
-    options = "[1] 重新配置登录\n[2] 清除登录配置" if managed else "[1] 登录并配置自动认证"
-    choice = input(options + "\n[q] 返回\n>>> ").strip().lower()
+    ui.page("账号管理")
+    ui.section("登录配置", profile.state)
+    for label, value in (("登录账号", profile.user), ("凭据来源", profile.storage),
+                         ("异常原因", profile.reason), ("网络连接", network())):
+        if value:
+            print(f"  {label}    {value}")
+    ui.section("账号操作")
+    ui.option("1", "重新配置登录" if managed else "登录并配置认证")
+    if managed:
+        ui.option("2", "清除登录配置", "停止守护，保留当前连接", ui.C_YELLOW)
+    choice = ui.back()
+    if choice in ("q", ""):
+        return None
     if choice != "1" and not (managed and choice == "2"):
         return False
     try:
@@ -136,11 +143,166 @@ def configure():
     return confirm("启动或重启守护并启用登录启动？")
 
 
+def account_keys(cfg):
+    return cfg.get("accounts") or ([cfg["key"]] if cfg.get("mode") == "keychain" else [])
+
+
+def account_name(key):
+    secret = nm.read_secret({"key": key})
+    return secret.get("user") or nm.parse_qs(secret["login_payload"])["userId"][0]
+
+
+def choose(keys):
+    if len(keys) == 1:
+        return keys[0]
+    value = ui.prompt("账号序号（回车取消）")
+    if value.isdecimal() and len(value) <= 6 and 1 <= int(value) <= len(keys):
+        return keys[int(value) - 1]
+    return None
+
+
+def control(action):
+    if subprocess.run([str(ROOT / "ctl.sh"), action]).returncode:
+        raise ValueError("守护操作失败，未继续执行")
+
+
+def configure():
+    try:
+        cfg = read_config()
+    except ValueError:
+        if CONFIG.exists() and not nm.is_template():
+            raise ValueError("账号配置损坏，未覆盖原文件。请检查 daemon_config.json") from None
+        cfg = {"mode": "unconfigured"}
+    keys = account_keys(cfg)
+    if not keys and cfg.get("mode") not in ("unconfigured", "safari"):
+        return legacy_configure()
+    current = cfg.get("key")
+    names = {}
+    ui.page("账号管理")
+    state = network()
+    ui.section("已保存账号", f"{len(keys)} 个  ·  {state}",
+               ui.C_GREEN if state == ONLINE else ui.C_YELLOW)
+    for index, key in enumerate(keys, 1):
+        try:
+            name = account_name(key)
+            if not name.isprintable():
+                raise ValueError
+            names[key] = name
+        except (ValueError, OSError):
+            name = "钥匙串项目不可读"
+        active = key == current
+        color = ui.C_CYAN + ui.C_BOLD if active else ""
+        label = ui.fit(name, max(8, ui.panel_width() - 20))
+        gap = " " * max(2, min(17, ui.panel_width() - 15) - ui.display_width(label))
+        marker = ui.C_GREEN + "● 自动重连" + ui.C_RESET if active else ""
+        print(f"  {ui.C_SECONDARY}{index}.{ui.C_RESET} {color}{label}{ui.C_RESET}{gap}{marker}")
+    if not keys:
+        print("  添加账号后即可启用自动重连。")
+    elif not current:
+        print("  请选择一个账号用于自动重连。")
+    if current:
+        reason = nm.profile_status().reason
+        if reason:
+            print(f"  {ui.C_YELLOW}{reason}{ui.C_RESET}")
+    ui.section("账号操作")
+    if keys:
+        ui.option("1", "切换账号", "用已存凭据登录" if len(keys) > 1 or not current else "仅有一个账号",
+                  ui.C_DISABLED if len(keys) == 1 and current else ui.C_CYAN)
+        ui.option("2", "添加账号", "保留已有账号")
+        ui.option("3", "更新密码", "仅更新本机凭据")
+        ui.section("移除与下线")
+        ui.option("4", "删除账号", "保留网络连接", ui.C_YELLOW)
+        ui.option("5", "注销校园网", "暂停守护并保留账号", ui.C_YELLOW)
+    else:
+        ui.option("1", "登录并添加账号")
+    choice = ui.back()
+    if choice in ("q", ""):
+        return None
+    if not keys:
+        if choice != "1":
+            return False
+        choice = "2"
+    if choice not in ("1", "2", "3", "4", "5"):
+        return False
+    if choice == "5":
+        if state == nm.AUTH:
+            if confirm("当前已下线，暂停守护？"):
+                control("pause")
+            return False
+        if nm.prepare(before_logout=lambda: control("pause")) is not None:
+            nm.logger.info("已注销校园网，自动守护已暂停")
+            print("已注销校园网，守护已暂停。账号及登录启动设置保留。")
+        return False
+
+    target = choose(keys) if choice != "2" else None
+    if choice != "2" and not target:
+        return False
+    if choice == "4":
+        active = target == current
+        warning = "同时停止守护并取消登录启动。" if active else "不影响当前连接。"
+        if not confirm(f"删除本机账号 {names.get(target, '（不可读）')}？" + warning):
+            return False
+        if active:
+            control("stop")
+        updated = dict(cfg, accounts=[k for k in keys if k != target])
+        if active:
+            updated.pop("key", None)
+            updated["mode"] = "unconfigured"
+        save(updated)
+        try:
+            vault.item(target, delete=True)
+        except (OSError, ValueError):
+            save(cfg)
+            raise ValueError("钥匙串删除失败，已保留账号列表，请检查守护状态") from None
+        nm.logger.info("已移除本机账号")
+        print("已移除本机账号。其他账号保留，不会自动切换。")
+        return False
+    if target and target not in names:
+        raise ValueError("请先解锁钥匙串，或删除不可读的项目")
+    print("学校门户使用 HTTP，请仅在可信校园网操作。验证成功后将使用所选账号重连。")
+    if choice == "1":
+        if target == current:
+            print("已是当前账号。要验证连接请使用主菜单 [2]。")
+            return False
+        secret = nm.read_secret({"key": target})
+        query = nm.prepare()
+        if query is None:
+            return False
+        verify(nm.credentials({"mode": "keychain", "key": target}, query, secret))
+        save(dict(cfg, mode="keychain", key=target, accounts=keys))
+    else:
+        data = native_login(names[target]) if target else native_login()
+        if not data:
+            return False
+        if target and data["user"] != names[target]:
+            raise ValueError("账号不匹配，未修改密码")
+        if not target and len(names) != len(keys):
+            raise ValueError("部分账号不可读，请先解锁钥匙串或移除失效项目")
+        if not target and data["user"] in names.values():
+            raise ValueError("账号已保存，请使用切换账号或更新密码")
+        query = nm.prepare()
+        if query is None:
+            return False
+        secret = dict(user=data["user"], password=data["password"], query=query)
+        verify(nm.manual_profile(**secret))
+        if not data["save"]:
+            print("仅本次登录，原自动认证配置未更改。")
+            return False
+        previous = {"mode": "keychain", "key": target} if target else {}
+        replace_profile(previous, dict(cfg, accounts=keys), secret)
+    nm.logger.info({"1": "已切换自动重连账号", "2": "已添加自动重连账号", "3": "已更新自动重连凭据"}[choice])
+    print("已切换自动重连账号。")
+    return not current and confirm("启动守护并启用登录启动？")
+
+
 if __name__ == "__main__":
     os.umask(0o077)
     try:
+        nm.init_log()
         with exclusive():
             start = configure()
+        if start is None and "--panel" in sys.argv:
+            sys.exit(10)
         if start:
             os.execv(str(ROOT / "ctl.sh"), ["ctl.sh", "restart"])
     except (KeyboardInterrupt, EOFError):

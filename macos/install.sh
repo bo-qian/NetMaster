@@ -27,7 +27,6 @@ if launchctl print "gui/$UID/$label" >/dev/null 2>&1; then
     launchctl bootout "gui/$UID/$label"
     resume=yes
 fi
-rm -f "$HOME/Library/LaunchAgents/$label.plist"
 install -m 700 "$build/NetMasterLogin" "$dir/NetMasterLogin"
 for file in netmaster_daemon.py vault.py netmaster_tui.py capture_payload.py netmaster.plist daemon_config.example.json; do
     install -m 600 "$file" "$dir/$file"
@@ -46,5 +45,5 @@ line='alias netmaster="\"$HOME/.netmaster/netmaster\"" # NetMaster macOS'
 if [[ -n $rc ]] && ! grep -Fqx "$line" "$rc" 2>/dev/null; then
     printf '\n%s\n' "$line" >> "$rc"
 fi
-if [[ "$resume" = yes ]]; then "$dir/ctl.sh" start; fi
+if [[ "$resume" = yes ]]; then "$dir/ctl.sh" resume; fi
 echo '安装完成。运行 ~/.netmaster/netmaster 或在新开 zsh / bash 终端输入 netmaster。'

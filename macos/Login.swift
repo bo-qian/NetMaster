@@ -6,19 +6,29 @@ func isPipe(_ fd: Int32) -> Bool {
     return fstat(fd, &info) == 0 && (info.st_mode & S_IFMT) == S_IFIFO
 }
 
-let smoke = CommandLine.arguments.dropFirst().elementsEqual(["--smoke"])
+let updateSmoke = CommandLine.arguments.dropFirst().elementsEqual(["--smoke-update"])
+let smoke = updateSmoke || CommandLine.arguments.dropFirst().elementsEqual(["--smoke"])
 guard smoke || (CommandLine.arguments.count == 1 && isPipe(0) && isPipe(1)) else { exit(2) }
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 app.finishLaunching()
 let alert = NSAlert()
 alert.messageText = "NetMaster · 校园网登录"
-alert.informativeText = "上海大学  ·  shu\n学校门户使用 HTTP，请仅在可信校园网登录。验证成功后将替换原配置。"
+alert.informativeText = "上海大学  ·  shu\n学校门户使用 HTTP，请仅在可信校园网登录。保存后将使用该账号自动重连。"
 if #available(macOS 11, *) {
     alert.icon = NSImage(systemSymbolName: "network", accessibilityDescription: "网络")
 }
 let panel = NSView(frame: NSRect(x: 0, y: 0, width: 330, height: 176))
 let account = NSTextField(frame: NSRect(x: 0, y: 129, width: 330, height: 24))
+if !smoke || updateSmoke {
+    let input = updateSmoke ? Data("fixture".utf8) : FileHandle.standardInput.readDataToEndOfFile()
+    if !input.isEmpty {
+        guard let name = String(data: input, encoding: .utf8) else { exit(2) }
+        account.stringValue = name
+        account.isEditable = false
+        alert.messageText = "NetMaster · 更新已保存的密码"
+    }
+}
 let password = NSSecureTextField(frame: NSRect(x: 0, y: 70, width: 330, height: 24))
 for (field, title) in [(account, "校园网账号"), (password as NSTextField, "密码")] {
     let label = NSTextField(labelWithString: title)
@@ -75,14 +85,16 @@ alert.accessoryView = panel
 let submit = alert.addButton(withTitle: "登录")
 let cancel = alert.addButton(withTitle: "取消")
 cancel.keyEquivalent = "\u{1b}"
-alert.window.initialFirstResponder = account
+alert.window.initialFirstResponder = account.isEditable ? account : password
 account.nextKeyView = password
 password.nextKeyView = reveal
 visibility.plain.nextKeyView = reveal
 reveal.nextKeyView = remember
 app.activate(ignoringOtherApps: true)
 if smoke {
-    account.stringValue = "fixture"
+    if updateSmoke {
+        guard !account.isEditable, account.stringValue == "fixture" else { exit(7) }
+    } else { account.stringValue = "fixture" }
     password.stringValue = "demo"
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
         if !alert.window.isVisible { exit(3) }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""NetMaster macOS — 六项终端操作。"""
+"""NetMaster macOS — 终端面板。"""
 import os
 import select
 import re
@@ -13,7 +13,7 @@ import unicodedata
 from collections import deque
 from urllib.parse import parse_qs
 
-from netmaster_daemon import profile_status, portal_account, read_secret, ROOT, LOG, ONLINE, detect, interface_link, network, read_config
+from netmaster_daemon import daily_stats, profile_status, portal_account, read_secret, ROOT, LOG, ONLINE, detect, interface_link, network, read_config
 
 CTL = str(ROOT / "ctl.sh")
 AUTHOR_URL = "https://github.com/bo-qian"
@@ -162,7 +162,7 @@ def account():
     except ValueError as exc:
         return str(exc)
     if config.get("mode") == "unconfigured":
-        return "未配置 · 按 [6] 配置登录"
+        return "未配置 · 按 [4] 配置登录"
     if config.get("mode") == "keychain":
         return "钥匙串 · 校园网自动登录"
     if config.get("mode") == "safari":
@@ -216,6 +216,60 @@ def fit(text, width):
     return clean
 
 
+def panel_width():
+    return min(78, max(20, (shutil.get_terminal_size().columns or 80) - 4))
+
+
+def divider():
+    print(f"  {C_DISABLED}{'─' * panel_width()}{C_RESET}")
+
+
+def page(title):
+    clear()
+    print(f"  {C_CYAN}{C_BOLD}NetMaster{C_RESET}  {C_SECONDARY}/{C_RESET}  {C_BOLD}{title}{C_RESET}")
+    divider()
+
+
+def section(title, detail="", color=C_SECONDARY):
+    remaining = panel_width() - display_width(title) - 3
+    info = f"   {color}{fit(detail, remaining)}{C_RESET}" if detail and remaining > 3 else ""
+    print(f"\n  {C_BOLD}{title}{C_RESET}{info}")
+
+
+def option(key, label, hint="", color=C_CYAN):
+    pad = " " * max(2, 16 - display_width(label))
+    remaining = panel_width() - 20
+    info = f"{pad}{C_SECONDARY}{fit(hint, remaining)}{C_RESET}" if hint and remaining >= 8 else ""
+    print(f"  {color}{C_BOLD}[{key}]{C_RESET} {label}{info}")
+
+
+def prompt(label="选择"):
+    return input(f"\n  {C_CYAN}{C_BOLD}›{C_RESET} {label}  ").strip()
+
+
+def back():
+    print()
+    divider()
+    option("q", "返回主页", color=C_YELLOW)
+    return prompt().lower()
+
+
+def log_row(line, width):
+    stamp, sep, body = fit(line.rstrip(), width).partition("] ")
+    if not sep:
+        return "  " + stamp
+    tone = ""
+    if any(word in body for word in ("失败", "被拒", "未通过", "暂停重试")):
+        tone = "\033[38;5;210m"
+    elif any(word in body for word in ("已恢复", "自行恢复", "连接正常", "成功", "已联网", "测试通过")):
+        tone = C_GREEN
+    elif "正在自动重连" in body:
+        tone = C_CYAN
+    elif "断网" in body or "异常" in body:
+        tone = C_YELLOW
+    return f"  {C_SECONDARY}{stamp}{sep}{C_RESET}{tone}{body}" + (C_RESET if tone else "")
+
+
 def draw_links():
     columns = shutil.get_terminal_size().columns or 80
     for key, (title, url) in LINKS.items():
@@ -242,7 +296,7 @@ def draw_status():
 
     row(title, name, C_BOLD + C_CYAN)
     row("网络连接", state, C_GREEN if state == ONLINE else C_YELLOW)
-    row("登录方式", profile.storage or "按 [6] 配置登录")
+    row("登录方式", profile.storage or "按 [4] 配置登录")
     for line in status.stdout.splitlines():
         color = C_GREEN if "运行中" in line or "已启用" in line else C_YELLOW
         if line.startswith("守护"):
@@ -265,8 +319,7 @@ def recent_logs():
     width = max(8, (shutil.get_terminal_size().columns or 80) - 3)
     rows = []
     for line in lines or ["暂无日志"]:
-        stamp, sep, body = fit(line.rstrip(), width).partition("] ")
-        rows.append(f"  {C_SECONDARY}{stamp}{sep}{C_RESET}{body}")
+        rows.append(log_row(line, width))
     return rows + [""] * (3 - len(rows))
 
 
@@ -292,7 +345,7 @@ def click_target(x, y, prompt_row, menu_rows, size):
 
 def read_action(menu_rows, stamp):
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        return input("  >>> ")
+        return prompt()
     fd = sys.stdin.fileno()
     saved = termios.tcgetattr(fd)
     size = shutil.get_terminal_size()
@@ -301,7 +354,7 @@ def read_action(menu_rows, stamp):
     pending = b""
     try:
         tty.setcbreak(fd)
-        print("  >>> \033[?1000h\033[?1006h\033[6n", end="", flush=True)
+        print(f"  {C_CYAN}›{C_RESET}  \033[?1000h\033[?1006h\033[6n", end="", flush=True)
         while True:
             if shutil.get_terminal_size() != size:
                 return ""
@@ -348,7 +401,7 @@ def read_action(menu_rows, stamp):
                 if byte in (8, 127) and value:
                     value = ""
                     print("\b \b", end="", flush=True)
-                elif not value and chr(byte).lower() in "123456qga":
+                elif not value and chr(byte).lower() in "12345qga":
                     value = chr(byte)
                     print(value, end="", flush=True)
     finally:
@@ -357,140 +410,158 @@ def read_action(menu_rows, stamp):
 
 
 def disabled_actions(profile, status):
-    running = "守护运行中" in status
     disabled = {}
-    if running:
-        disabled["1"] = "守护已在运行"
-    else:
-        disabled["3"] = "守护未运行，请按 [1] 启动"
-        if "守护已加载" not in status and "登录启动已启用" not in status:
-            disabled["2"] = "守护已停止"
     if profile.state != "已配置":
-        reason = (profile.reason + "，请按 [6] 管理配置" if profile.reason
-                  else "请先按 [6] 配置登录")
-        for key in ("1", "3", "5"):
-            disabled[key] = reason
+        reason = profile.reason or "尚未配置自动重连"
+        disabled["2"] = reason + "，请按 [4] 管理账号"
     return disabled
 
 
-def menu(profile, disabled):
-    items = [
-        ("1", "启动守护", "start"),
-        ("2", "停止守护", "stop"),
-        ("3", "重启守护", "restart"),
-        ("4", "查看日志", "logs"),
-        ("5", "重连测试", "test"),
-        ("6", "配置登录" if profile.state == "未配置" else "管理配置", "configure"),
-        ("q", "退出", "quit"),
-    ]
-    cols = max(1, min(7, ((shutil.get_terminal_size().columns or 80) - 3) // 14))
+def preferences():
+    from capture_payload import save, confirm
+    from netmaster_daemon import exclusive
+    status = subprocess.run([CTL, "status"], capture_output=True, text=True).stdout
+    enabled = "登录启动已启用" in status
+    try:
+        cfg = read_config()
+    except ValueError:
+        print("请先按 [4] 完成账号配置")
+        return
+    page("偏好设置")
+    section("自动重连")
+    option("1", "登录后启动", "已开启" if enabled else "已关闭")
+    option("2", "检测间隔", f"{cfg['check_interval']} 秒")
+    option("3", "日志保留", f"{cfg['max_log_days']} 天")
+    section("维护")
+    option("4", "重启守护", "仅重启当前会话")
+    option("5", "恢复默认设置", "保留所有账号", C_YELLOW)
+    choice = back()
+    if choice in ("q", ""):
+        return "back"
+    if choice == "1":
+        subprocess.run([CTL, "disable" if enabled else "enable"])
+    elif choice == "4":
+        if "守护运行中" in status:
+            subprocess.run([CTL, "reload"])
+        else:
+            print("守护尚未运行，请从主菜单启动")
+    elif choice in ("2", "3", "5"):
+        if choice == "5":
+            if not confirm("恢复 20 秒检测、7 天日志和关闭登录启动？保留所有账号"):
+                return
+            updates = {"check_interval": 20, "max_log_days": 7}
+        else:
+            field, limit = ("check_interval", 86400) if choice == "2" else ("max_log_days", 3650)
+            raw = prompt(f"输入 1 到 {limit} 的整数")
+            if not raw.isdecimal() or len(raw) > 5 or not 1 <= int(raw) <= limit:
+                print("输入无效，设置未变")
+                return
+            updates = {field: int(raw)}
+        try:
+            with exclusive():
+                save(dict(read_config(), **updates))
+            if choice == "5" and subprocess.run([CTL, "disable"]).returncode:
+                print("时间设置已恢复，登录启动未关闭")
+                return
+            print("设置已保存，守护将在下次检测时读取")
+        except (OSError, ValueError) as error:
+            print("无法保存设置", error)
+
+
+def menu(profile, disabled, status):
+    if "守护运行中" in status:
+        primary = ("1", "暂停守护", "pause")
+    elif profile.state == "已配置":
+        primary = ("1", "启动守护", "resume")
+    else:
+        primary = ("1", "配置账号", "configure")
+    items = [primary, ("2", "测试重连", "test"), ("3", "运行记录", "logs"),
+             ("4", "账号管理", "configure"), ("5", "偏好设置", "preferences"),
+             ("q", "退出", "quit")]
+    width = (shutil.get_terminal_size().columns or 80) - 4
+    cols = next(n for n in (6, 3, 2, 1) if n == 1 or n * 15 <= width)
+    gap = " " * max(2, min(7, width // cols - 12))
     for index, (key, label, _) in enumerate(items):
         if index % cols == 0:
             print("  ", end="")
         color = C_YELLOW if key == "q" else C_CYAN
         if key in disabled:
-            print(f"{C_DISABLED}[{key}] {label}{C_RESET}  ", end="")
+            print(f"{C_DISABLED}[{key}] {label}{C_RESET}", end="")
         else:
-            print(f"{color}{C_BOLD}[{key}]{C_RESET} {label}  ", end="")
+            print(f"{color}{C_BOLD}[{key}]{C_RESET} {label}", end="")
         if (index + 1) % cols == 0 or index == len(items) - 1:
             print()
+        else:
+            print(gap, end="")
     return {k: a for k, _, a in items}, (len(items) + cols - 1) // cols
 
 
+def show_summary():
+    stats = daily_stats(LOG.with_name("today.json"))
+    ok, failed = stats["success"], stats["failure"]
+    avg = f"{stats['ms'] / ok / 1000:.1f} 秒" if ok else "—"
+    section("今日概览")
+    values = [
+        ("自动重连", f"{ok + failed} 次", C_CYAN),
+        ("平均耗时", avg, C_SECONDARY if not ok else C_BOLD),
+        ("重连成功", f"{ok} 次", C_GREEN if ok else C_SECONDARY),
+        ("重连失败", f"{failed} 次", C_YELLOW if failed else C_SECONDARY),
+    ]
+    width = max(display_width(value) for _, value, _ in values)
+    columns = 2 if panel_width() >= 2 * (10 + width) + 5 else 1
+    cells = []
+    for label, value, color in values:
+        pad = " " * (width - display_width(value))
+        cells.append(f"{label}  {pad}{color}{value}{C_RESET}")
+    for start in range(0, len(cells), columns):
+        print("  " + "     ".join(cells[start:start + columns]))
+    return len(cells) // columns
+
+
 def do_logs():
-    LOG_FILE = str(LOG)
-
-    # 日志文件不存在时只显示一次提示就返回
-    if not os.path.exists(LOG_FILE):
-        clear()
-        title_text = "NetMaster · 日志查看器"
-        title_dw = display_width(title_text)
-        log_box_w = max(title_dw + 4, 50)
-        print(f"{C_BOLD}{C_CYAN}")
-        print("╔" + "═" * log_box_w + "╗")
-        left_pad = (log_box_w - title_dw) // 2
-        right_pad = log_box_w - title_dw - left_pad
-        print("║" + " " * left_pad + title_text + " " * right_pad + "║")
-        print("╚" + "═" * log_box_w + "╝")
-        print(C_RESET)
-        print(f"\n  {C_SECONDARY}日志文件: {LOG_FILE}{C_RESET}")
-        print(f"\n  {C_YELLOW}⚠ 日志文件不存在，守护进程尚未运行{C_RESET}")
-        print(f"  {C_SECONDARY}提示: 在主页按 [1] 启动守护进程即可开始记录{C_RESET}")
-        print()
-        input(f"\n  {C_SECONDARY}按 Enter 返回主页...{C_RESET}")
-        return
-
     while True:
-        clear()
-        # 每次渲染时重新读取日志（tail -f / less 可能改变内容）
-        size = os.path.getsize(LOG_FILE)
-        with open(LOG_FILE, "r", encoding="utf-8", errors="replace") as f:
-            all_lines = f.readlines()
-        total = len(all_lines)
-
-        title_text = "NetMaster · 日志查看器"
-        title_dw = display_width(title_text)
-        log_box_w = max(title_dw + 4, 50)
-
-        print(f"{C_BOLD}{C_CYAN}")
-        print("╔" + "═" * log_box_w + "╗")
-        left_pad = (log_box_w - title_dw) // 2
-        right_pad = log_box_w - title_dw - left_pad
-        print("║" + " " * left_pad + title_text + " " * right_pad + "║")
-        print("╚" + "═" * log_box_w + "╝")
-        print(C_RESET)
-
-        print(f"\n  {C_SECONDARY}日志文件: {LOG_FILE}{C_RESET}")
-        print(f"  {C_SECONDARY}文件大小: {size} bytes  |  总行数: {total}{C_RESET}")
-
-        if all_lines:
-            print(f"\n  {C_BOLD}最近日志 (最后 10 行):{C_RESET}")
-            for l in all_lines[-10:]:
-                text = l.strip()[:110]
-                if "登录成功" in text:
-                    print(f"  {C_GREEN}{text}{C_RESET}")
-                elif "断网" in text or "登录失败" in text or "登录错误" in text:
-                    print(f"  {C_RED}{text}{C_RESET}")
-                elif "网络已恢复" in text:
-                    print(f"  {C_GREEN}{text}{C_RESET}")
-                elif "守护进程启动" in text or "收到停止" in text:
-                    print(f"  {C_YELLOW}{text}{C_RESET}")
-                else:
-                    print(f"  {C_SECONDARY}{text}{C_RESET}")
-
-        # 选项菜单（循环显示，q 才退出）
-        print(f"\n  {C_BOLD}可选操作:{C_RESET}")
-        print(f"  {C_GREEN}{C_BOLD}[f]{C_RESET} 实时追踪 (tail -f)  ")
-        print(f"  {C_GREEN}{C_BOLD}[a]{C_RESET} 查看全部日志 (less)  ")
-        print(f"  {C_GREEN}{C_BOLD}[g]{C_RESET} 搜索断网记录    ")
-        print(f"  {C_YELLOW}{C_BOLD}[q]{C_RESET} 返回主页")
-
-        choice = input(f"\n  {C_BOLD}>>> {C_RESET}").strip()
-
+        page("运行记录")
+        try:
+            with LOG.open(encoding="utf-8", errors="replace") as stream:
+                lines = stream.readlines()
+        except OSError:
+            lines = []
+        summary_rows = show_summary()
+        limit = min(10, max(2, (shutil.get_terminal_size().lines or 24) - 18 - summary_rows))
+        section("最近记录", f"显示 {min(len(lines), limit)} 条  ·  共 {len(lines)} 条")
+        for line in lines[-limit:]:
+            print(log_row(line, (shutil.get_terminal_size().columns or 80) - 4))
+        if not lines:
+            print("  暂无记录，启动守护后会在这里显示。")
+        section("查看方式")
+        option("f", "实时追踪", "Ctrl+C 停止追踪")
+        option("a", "完整日志", "按 q 结束浏览")
+        option("g", "搜索记录", "默认搜索重连")
+        option("d", "调试日志", "探测与认证细节")
+        choice = back()
+        if choice in ("q", ""):
+            return
         if choice == "f":
-            print(f"\n  {C_GREEN}▶ 实时追踪中 (Ctrl+C 退出)...{C_RESET}\n")
-            print(f"  {C_SECONDARY}{'─' * (log_box_w + 2)}{C_RESET}")
             try:
                 subprocess.run([CTL, "logs"])
             except KeyboardInterrupt:
-                print(f"\n  {C_SECONDARY}已停止追踪{C_RESET}")
-                time.sleep(0.5)
-        elif choice == "a":
-            subprocess.run(["less", LOG_FILE])
+                pass
+        elif choice == "a" and LOG.is_file():
+            subprocess.run(["less", str(LOG)])
+        elif choice == "d":
+            path = LOG.with_name("debug.log")
+            if path.is_file():
+                subprocess.run(["less", "+G", str(path)])
+            else:
+                prompt("暂无调试记录，按 Enter 返回")
         elif choice == "g":
-            keyword = input(f"\n  {C_SECONDARY}搜索关键词 (回车=断网): {C_RESET}").strip() or "断网"
-            print(f"\n  {C_BOLD}包含 \"{keyword}\" 的记录:{C_RESET}\n")
-            count = 0
-            for l in all_lines:
-                if keyword in l:
-                    print(f"  {C_RED}{l.strip()[:110]}{C_RESET}")
-                    count += 1
-            if count == 0:
-                print(f"  {C_SECONDARY}未找到匹配记录{C_RESET}")
-            print(f"\n  {C_SECONDARY}共 {count} 条{C_RESET}")
-            input(f"\n  {C_SECONDARY}按 Enter 继续...{C_RESET}")
-        elif choice == "q":
-            break
+            keyword = prompt("关键词（默认：重连）") or "重连"
+            matches = [line for line in lines if keyword in line]
+            page("搜索记录")
+            section("匹配结果", f"{len(matches)} 条  ·  {keyword}")
+            for line in matches:
+                print(log_row(line, (shutil.get_terminal_size().columns or 80) - 4))
+            prompt("按 Enter 返回运行记录")
 
 
 def main():
@@ -502,8 +573,10 @@ def main():
         disabled = disabled_actions(profile, status)
         stamp = log_stamp()
         print(*recent_logs(), sep="\n")
-        actions, rows = menu(profile, disabled)
-        choice = read_action(rows, stamp).strip().lower()
+        print()
+        actions, rows = menu(profile, disabled, status)
+        # Count the spacer for both log repainting and link hit testing.
+        choice = read_action(rows + 1, stamp).strip().lower()
         if choice in LINKS:
             if subprocess.run(["/usr/bin/open", LINKS[choice][1]]).returncode:
                 input("无法打开浏览器，按 Enter 返回")
@@ -516,9 +589,17 @@ def main():
             return
         if action == "logs":
             do_logs()
+        elif action == "preferences":
+            if preferences() != "back":
+                prompt("按 Enter 返回主页")
         elif action:
-            subprocess.run([CTL, action])
-            input("按 Enter 返回")
+            if action == "test":
+                page("测试重连")
+            command = [CTL, action]
+            if action == "configure":
+                command.append("--panel")
+            if subprocess.run(command).returncode != 10:
+                prompt("按 Enter 返回主页")
 
 
 if __name__ == "__main__":

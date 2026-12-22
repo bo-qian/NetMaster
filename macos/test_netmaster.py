@@ -48,6 +48,7 @@ class NetworkTests(unittest.TestCase):
             (nm, dict(ROOT=root, CONFIG=root / "config.json", PORTAL_HOST=address,
                       PROBE=address, APPLE_PROBE="http://" + address + "/apple", LOG=root / "netmaster.log")),
             (setup, dict(ROOT=root, CONFIG=root / "config.json")),
+            (tui, dict(LOG=root / "netmaster.log")),
             (nm.time, dict(sleep=lambda _: None)),
         ]:
             change = patch.multiple(target, **kwargs)
@@ -55,6 +56,66 @@ class NetworkTests(unittest.TestCase):
             self.addCleanup(change.stop)
         self.cfg = {"login_payload": "userId=testuser&password=fake%2B", "headers": {"User-Agent": "Fixture"}}
         setup.save(self.cfg)
+
+    def test_transient_probe_is_debug_only(self):
+        session = nm.SafariSession()
+        session.event = nm.ONLINE
+        with patch.object(nm, "network", return_value=nm.PORTAL_ONLY), \
+                patch.object(nm, "detect", return_value=(nm.ONLINE, "")), \
+                patch.object(nm.time, "sleep") as delay, patch.object(nm.logger, "info") as info, \
+                self.assertLogs(nm.debug, "INFO") as trace:
+            nm.monitor(session)
+            delay.assert_called_once_with(3)
+            info.assert_not_called()
+            self.assertIn("复查", str(trace.output))
+        self.assertFalse(self.server.posts)
+
+    def test_outage_single_warning_and_recovery(self):
+        session = nm.SafariSession()
+        with patch.object(nm, "network", side_effect=[nm.UNKNOWN]*4+[nm.ONLINE]), \
+                patch.object(nm, "detect", return_value=(nm.UNKNOWN, "")), \
+                patch.object(nm.time, "monotonic", side_effect=[0,0,20,20,61,61,81,81]), \
+                self.assertLogs(nm.logger, "INFO") as events:
+            for _ in range(5):
+                nm.monitor(session)
+        self.assertEqual(len(events.output), 3)
+        self.assertIn("持续异常", events.output[1])
+        self.assertIn("自行恢复", events.output[2])
+        self.assertFalse(nm.LOG.with_name("today.json").exists())
+
+    def test_automatic_stats_and_redaction(self):
+        path = nm.LOG.with_name("today.json")
+        with self.assertLogs(nm.debug, "INFO") as trace, self.assertLogs(nm.logger, "INFO") as events:
+            nm.monitor(nm.SafariSession())
+        self.assertIn("自动重连成功", events.output[-1])
+        self.assertNotIn("testuser", str(trace.output))
+        self.assertNotIn("fake", str(trace.output))
+        self.server.status = 302
+        nm.check(test=True)
+        self.server.status = 302
+        self.server.restore = False
+        self.server.reply = b'{"result":"fail"}'
+        session = nm.SafariSession()
+        nm.monitor(session)
+        nm.monitor(session)
+        stats = nm.daily_stats(path)
+        self.assertEqual((stats["success"], stats["failure"]), (1,1))
+        self.assertEqual(len(self.server.posts), 3)
+        with patch.object(nm.time,"strftime",return_value="2099-01-01"):
+            self.assertEqual(nm.daily_stats(path)["success"],0)
+
+    def test_manual_lock_is_quiet(self):
+        with nm.exclusive(), patch.object(nm.logger,"info") as info, self.assertLogs(nm.debug,"INFO"):
+            nm.monitor(nm.SafariSession())
+            info.assert_not_called()
+
+    def test_stats_average(self):
+        nm.count_attempt(True, 2)
+        nm.count_attempt(True, 4)
+        nm.count_attempt(False, 9)
+        with patch.object(tui,"LOG",nm.LOG), patch("builtins.print") as output:
+            tui.show_summary()
+        self.assertIn("3.0 秒",str(output.call_args_list))
 
     def test_reconnect_once(self):
         self.assertTrue(nm.check()[0])
@@ -164,6 +225,23 @@ class NetworkTests(unittest.TestCase):
         self.assertFalse(tui.click_target(21, 18, 24, 2, size))
         self.assertFalse(tui.click_target(12, 16, 24, 2, size))
 
+    def test_subpage_layout(self):
+        import io
+        import re
+        import os
+        from contextlib import redirect_stdout
+        self.keychain_fixture()
+        for width in (40, 48, 80, 110):
+            with patch.object(tui.shutil, "get_terminal_size", return_value=os.terminal_size((width, 24))), \
+                    patch("builtins.input", return_value="q"), redirect_stdout(io.StringIO()) as buf:
+                self.assertIsNone(setup.configure())
+                tui.do_logs()
+            rendered = re.sub(r"\033\[[0-9;]*[mHJ]", "", buf.getvalue())
+            self.assertIn("● 自动重连", rendered)
+            self.assertIn("移除与下线", rendered)
+            self.assertEqual(rendered.count("返回主页"), 2)
+            self.assertTrue(all(tui.display_width(line) <= width for line in rendered.splitlines()))
+
     def test_empty_menu(self):
         setup.save({"mode": "unconfigured"})
         with patch("builtins.input", return_value="2") as ask, patch("builtins.print"), \
@@ -171,15 +249,15 @@ class NetworkTests(unittest.TestCase):
             setup.configure()
             self.assertNotIn("[2]", ask.call_args.args[0])
             stop.assert_not_called()
-        self.assertEqual(set(tui.disabled_actions(nm.profile_status(), "守护已停止")), set("1235"))
-        self.assertEqual(set(tui.disabled_actions(nm.profile_status(), "守护运行中")), set("135"))
+        self.assertEqual(set(tui.disabled_actions(nm.profile_status(), "守护已停止")), {"2"})
+        self.assertEqual(set(tui.disabled_actions(nm.profile_status(), "守护运行中")), {"2"})
 
     def test_active_menu(self):
         profile = nm.profile_status()
         self.assertEqual(profile.user, "testuser")
-        self.assertEqual(set(tui.disabled_actions(profile, "守护已停止")), set("23"))
-        self.assertEqual(set(tui.disabled_actions(profile, "守护运行中")), {"1"})
-        self.assertEqual(set(tui.disabled_actions(profile, "守护已加载，进程未运行")), {"3"})
+        self.assertEqual(set(tui.disabled_actions(profile, "守护已停止")), set())
+        self.assertEqual(set(tui.disabled_actions(profile, "守护运行中")), set())
+        self.assertEqual(set(tui.disabled_actions(profile, "守护已加载，进程未运行")), set())
 
     def test_damaged_profile(self):
         nm.CONFIG.write_text("{")
@@ -206,11 +284,78 @@ class NetworkTests(unittest.TestCase):
             setup.configure()
         self.assertEqual(nm.CONFIG.read_bytes(), before)
 
-    def test_config_menu(self):
-        with patch("builtins.input", return_value="q") as ask:
+    def test_multi_account_lifecycle(self):
+        setup.save({"mode":"keychain", "key":"a"*32})
+        store = {"a"*32: json.dumps(dict(user="first", password="mock", query="")).encode()}
+        def item(key, add=None, delete=False):
+            if delete:
+                del store[key]
+            elif add:
+                store[key] = add
+            else:
+                return store[key]
+
+        def run(answers, user="second"):
+            data = dict(user=user, password="fixture", save=True)
+            self.server.status = 302
+            with patch.object(nm.vault, "item", side_effect=item), patch("builtins.print"), \
+                    patch.object(setup, "native_login", return_value=data) as dialog, \
+                    patch("builtins.input", side_effect=answers), patch.object(setup, "control") as ctl:
+                setup.configure()
+                return dialog, ctl
+
+        run(["2"])
+        second = nm.read_config()["key"]
+        self.assertEqual(len(store), 2)
+        self.assertEqual(setup.account_keys(nm.read_config()), ["a"*32, second])
+        self.assertNotIn("second", nm.CONFIG.read_text())
+        with self.assertRaises(ValueError):
+            run(["2"])
+        self.server.reply = b'{"result":"fail"}'
+        with self.assertRaises(ValueError):
+            run(["1","1"])
+        self.assertEqual(nm.read_config()["key"], second)
+        self.server.reply = b'{"result":"success"}'
+        dialog, _ = run(["1","1"])
+        dialog.assert_not_called()
+        self.assertEqual(nm.read_config()["key"], "a"*32)
+        dialog, _ = run(["3","1"], "first")
+        dialog.assert_called_once_with("first")
+        self.assertNotIn("a"*32, store)
+        self.assertEqual(len(store), 2)
+        _, ctl = run(["4","1","y"])
+        ctl.assert_not_called()
+        self.assertNotIn(second, store)
+        _, ctl = run(["4","y"])
+        ctl.assert_called_once_with("stop")
+        self.assertFalse(store)
+
+    def test_preferences_keep_accounts(self):
+        self.keychain_fixture()
+        with patch.object(tui.subprocess, "run") as status, patch("builtins.print"), \
+                patch("builtins.input", side_effect=["2", "42"]):
+            status.return_value.stdout = "守护运行中"
+            tui.preferences()
+        self.assertEqual(nm.read_config()["check_interval"],42)
+        self.assertEqual(setup.account_keys(nm.read_config()),["a"*32])
+
+    def test_pause_on_logout(self):
+        self.keychain_fixture()
+        self.server.status = 204
+        with patch.object(setup, "control") as ctl, patch("builtins.print"), \
+                patch.object(nm, "portal_account", return_value="demo"), \
+                patch("builtins.input", side_effect=["5","y"]), \
+                patch.object(nm, "detect", side_effect=[(nm.ONLINE,""),(nm.ONLINE,""),(nm.AUTH,"")]):
             setup.configure()
-        self.assertEqual(ask.call_args.args[0].splitlines()[:-1],
-                         ["[1] 重新配置登录", "[2] 清除登录配置", "[q] 返回"])
+        ctl.assert_called_once_with("pause")
+        self.assertTrue(self.server.posts[0][0].endswith("logout"))
+
+    def test_config_menu(self):
+        with patch("builtins.input", return_value="q"), patch("builtins.print") as output:
+            self.assertIsNone(setup.configure())
+        rendered = str(output.call_args_list)
+        for label in ("重新配置登录", "清除登录配置", "返回主页"):
+            self.assertIn(label, rendered)
 
     def test_native_failure_preserves_import(self):
         before = nm.CONFIG.read_bytes()
@@ -381,7 +526,7 @@ class NetworkTests(unittest.TestCase):
         with patch.object(nm.vault, "item", side_effect=item), \
                 patch.object(nm, "portal_account", return_value="fixture"), \
                 patch.object(nm, "login", side_effect=submit), \
-                patch("builtins.input", side_effect=["1", "y", "n", "2", "y"]), \
+                patch("builtins.input", side_effect=["1", "y", "n", "4", "y"]), \
                 patch.object(setup, "native_login", return_value=fields) as launch, patch("builtins.print"):
             setup.configure()
             self.assertEqual(nm.read_config()["mode"], "keychain")

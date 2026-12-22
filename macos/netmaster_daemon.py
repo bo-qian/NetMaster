@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import time
+import tempfile
 from contextlib import contextmanager
 from html import unescape
 from ipaddress import IPv4Address, IPv4Network
@@ -33,6 +34,8 @@ LOGIN_FILE = Path.home() / "Documents/shunetreLogin.py"
 PORTAL_ONLY = "门户可达，未确认外网"
 ONLINE, AUTH, UNKNOWN = "已联网", "需要校园网认证", "未确认联网"
 logger = logging.getLogger("netmaster")
+debug = logging.getLogger("netmaster.diagnostics")
+debug.propagate = False
 
 
 def read_config(path=None):
@@ -47,6 +50,11 @@ def read_config(path=None):
         value = cfg.setdefault(key, default)
         if type(value) is not int or not 1 <= value <= limit:
             raise ValueError(f"{key} 应为 1 至 {limit} 的整数")
+    keys = cfg.get("accounts", [])
+    if (not isinstance(keys, list) or any(not isinstance(k, str) or not re.fullmatch("[a-f0-9]{32}", k)
+                                         for k in keys) or len(keys) != len(set(keys))
+            or (keys and cfg.get("mode") == "keychain" and cfg.get("key") not in keys)):
+        raise ValueError("账号列表异常，请检查配置文件")
     if cfg.get("mode") == "unconfigured":
         return cfg
     if cfg.get("mode") == "keychain":
@@ -69,28 +77,31 @@ def read_config(path=None):
         return cfg
     body = cfg.get("login_payload")
     if not isinstance(body, str) or len(body) > 65536 or "YOUR_" in body:
-        raise ValueError("请按 [6] 完成登录配置")
+        raise ValueError("请按 [4] 完成登录配置")
     fields = parse_qs(body)
     if not fields.get("userId") or not any(fields.get(k) for k in ("password", "pwd", "mm", "pass")):
-        raise ValueError("登录配置不完整，请按 [6] 重新配置")
+        raise ValueError("登录配置不完整，请按 [4] 重新配置")
     headers = cfg.get("headers", {})
     if not isinstance(headers, dict) or not all(isinstance(v, str) for v in headers.values()):
         raise ValueError("headers 应为字符串键值对")
     return cfg
 
 
-def init_log(days):
+def init_log(days=None):
     LOG.parent.mkdir(mode=0o700, exist_ok=True)
-    handler = RotatingFileHandler(LOG, maxBytes=1024 * 1024, backupCount=1, encoding="utf-8")
-    handler.setFormatter(logging.Formatter("[%(asctime)s] %(message)s", "%Y-%m-%d %H:%M:%S"))
-    logger.addHandler(handler)
-    logger.setLevel(logging.INFO)
-    prune_logs(days)
+    for target, path in ((logger, LOG), (debug, LOG.with_name("debug.log"))):
+        if not target.handlers:
+            handler = RotatingFileHandler(path, maxBytes=1024 * 1024, backupCount=1, encoding="utf-8")
+            handler.setFormatter(logging.Formatter("[%(asctime)s] %(message)s", "%Y-%m-%d %H:%M:%S"))
+            target.addHandler(handler)
+        target.setLevel(logging.INFO)
+    if days is not None:
+        prune_logs(days)
 
 
 def prune_logs(days):
     cutoff = time.strftime("[%Y-%m-%d %H:%M:%S]", time.localtime(time.time() - days * 86400))
-    for path in (LOG, LOG.with_suffix(".log.1")):
+    for path in (LOG, LOG.with_suffix(".log.1"), LOG.with_name("debug.log"), LOG.with_name("debug.log.1")):
         if path.exists():
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines(True)
             if lines and lines[0][:21] < cutoff:
@@ -237,6 +248,7 @@ def detect(link=None):
                     return AUTH, ""
             try:
                 status, location, body = fetch(address, link)
+                debug.info("%s HTTP %d", "外网探测" if external else "校园网门户", status)
                 if external:
                     if (probe == APPLE_PROBE and status == 200 and
                             re.search(r"<body>\s*Success\s*</body>", body, re.I)):
@@ -249,7 +261,8 @@ def detect(link=None):
                         if not link:
                             return AUTH, ""
                 address = redirect(address, location, body)
-            except (OSError, ValueError, http.client.HTTPException):
+            except (OSError, ValueError, http.client.HTTPException) as error:
+                debug.info("探测异常 %s", type(error).__name__)
                 break
     return (PORTAL_ONLY if reachable else UNKNOWN), ""
 
@@ -281,6 +294,12 @@ class SafariSession:
     retry_at = 0
     declined = False
     profile = None
+    event = None
+    outage = None
+    warned = False
+    started = None
+    result = None
+    attempted = False
 
     def prompt(self):
         if not self.opened:
@@ -331,7 +350,7 @@ def portal_account():
     return None
 
 
-def prepare():
+def prepare(before_logout=None):
     state, query = detect()
     if state == AUTH:
         return query
@@ -340,6 +359,8 @@ def prepare():
         raise ValueError("未确认校园网会话，未执行注销。请检查校园网连接。")
     if input("将注销当前校园网连接，网络会暂时中断。继续？ [y/N] ").strip().lower() != "y":
         return None
+    if before_logout:
+        before_logout()
     print("正在注销校园网，等待认证页面…", flush=True)
     if account:
         ok, _ = login({"login_payload": urlencode({"userId": account})}, logout=True)
@@ -378,6 +399,11 @@ class Profile:
     reason: str = ""
 
 
+def validation_id():
+    cfg = read_config()
+    return cfg.get("key") or str(CONFIG.stat().st_mtime_ns)
+
+
 def profile_status():
     try:
         cfg = read_config()
@@ -399,7 +425,7 @@ def profile_status():
     except (ValueError, OSError, KeyError, TypeError, IndexError):
         return Profile("配置异常", storage=storage, reason=storage + "中的登录信息不可读或不完整")
     try:
-        rejected = (ROOT / ".auth-rejected").read_text() == str(CONFIG.stat().st_mtime_ns)
+        rejected = (ROOT / ".auth-rejected").read_text() == validation_id()
     except (OSError, UnicodeError):
         rejected = False
     if rejected:
@@ -420,7 +446,7 @@ def record_auth(ok, message):
         if ok:
             marker.unlink(missing_ok=True)
         elif message.startswith("认证被拒"):
-            marker.write_text(str(CONFIG.stat().st_mtime_ns))
+            marker.write_text(validation_id())
     except OSError:
         logger.warning("无法更新最近认证状态")
 
@@ -457,6 +483,7 @@ def login(cfg, link=None, *, logout=False):
         conn.request("POST", "/eportal/InterFace.do?method=" + method,
                      cfg["login_payload"].encode("utf-8"), headers)
         response = conn.getresponse()
+        debug.info("%s HTTP %d", "注销" if logout else "认证", response.status)
         if response.status != 200:
             return False, "认证服务未返回成功状态"
         payload = response.read(131072)
@@ -489,7 +516,7 @@ def check(test=False, session=None):
     with exclusive():
         cfg = read_config()
         if cfg.get("mode") == "unconfigured":
-            return False, "未配置，请按 [6] 配置登录"
+            return False, "未配置，请按 [4] 配置登录"
         if session is not None and session.profile != cfg.get("key"):
             session.profile = cfg.get("key")
             session.declined = session.opened = False
@@ -513,6 +540,21 @@ def check(test=False, session=None):
             state, query = detect(link)
         else:
             state, query = detect() if cfg.get("mode") == "keychain" else (network(), "")
+        if session is not None:
+            debug.info("检测结果 %s", state)
+            if state in (UNKNOWN, PORTAL_ONLY) and session.outage is None:
+                debug.info("3 秒后复查外网及认证状态")
+                time.sleep(3)
+                state, query = detect(link)
+                debug.info("复查结果 %s", state)
+            if state in (UNKNOWN, PORTAL_ONLY):
+                now = time.monotonic()
+                if session.outage is None:
+                    session.outage = now
+                    session.warned = False
+                return False, "网络连接异常，正在复查"
+            if state == AUTH:
+                session.outage = None
         if state == ONLINE:
             if session is not None:
                 session.opened = False
@@ -531,7 +573,7 @@ def check(test=False, session=None):
                 record_auth(*result)
                 return result
         if state == UNKNOWN:
-            return False, "暂时无法连接外网或认证入口，请检查网线、Wi-Fi 与校园网连接"
+            return False, "网络检测失败，请检查校园网连接"
         if state == PORTAL_ONLY and not (cfg.get("mode") == "safari" and test):
             return False, "校园网门户可达，但未确认需要认证，未提交登录"
         if cfg.get("mode") == "safari":
@@ -553,10 +595,17 @@ def check(test=False, session=None):
         if local:
             cfg = local_config(query, link)
         if session is not None:
-            session.retry_at = time.monotonic() + 90
-        logger.info("测试登录" if test else "断网，尝试自动重连")
+            session.started = time.monotonic()
+            session.retry_at = session.started + 90
+            session.attempted = True
+            logger.info("校园网需要认证，正在自动重连")
+        else:
+            debug.info("手动登录请求")
         ok, message = login(cfg, link)
         record_auth(ok, message)
+        if session is not None:
+            session.result = ok
+            debug.info("自动认证结果 %s", message)
         if reconnect_test:
             if not ok:
                 return False, "重连测试未通过：" + message
@@ -579,6 +628,83 @@ def check(test=False, session=None):
         return False, "尚未确认外网恢复，将继续检测" if session is not None else "尚未确认外网恢复"
 
 
+def daily_stats(path):
+    today = time.strftime("%Y-%m-%d")
+    try:
+        data = json.loads(path.read_text())
+        if (isinstance(data, dict) and data.get("date") == today and
+                all(type(data.get(k)) is int and data[k] >= 0 for k in ("success", "failure", "ms"))):
+            return data
+    except (OSError, ValueError):
+        pass
+    return dict(date=today, success=0, failure=0, ms=0)
+
+
+def count_attempt(success, elapsed):
+    path = LOG.with_name("today.json")
+    data = daily_stats(path)
+    data["success" if success else "failure"] += 1
+    if success:
+        data["ms"] += round(elapsed * 1000)
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as out:
+            json.dump(data, out)
+        try:
+            os.replace(out.name, path)
+        finally:
+            Path(out.name).unlink(missing_ok=True)
+    except OSError:
+        debug.info("今日概览写入失败")
+
+
+def monitor(session):
+    session.started = session.result = None
+    try:
+        ok, message = check(session=session)
+    except ValueError as error:
+        if str(error).startswith("正在配置或登录"):
+            debug.info("账号操作占用登录锁，本轮跳过")
+            return
+        ok, message = False, str(error)
+    if session.started is not None:
+        elapsed = time.monotonic() - session.started
+        success = ok and session.result is True
+        count_attempt(success, elapsed)
+        if success:
+            logger.info("自动重连成功，耗时 %.1f 秒", elapsed)
+        elif ok:
+            logger.info("网络已恢复，校园网返回账号已在线，本次重连验证失败")
+        elif session.result:
+            logger.info("自动重连失败，认证已通过，外网仍不可用")
+        elif session.declined:
+            logger.info("自动重连失败，%s。已暂停重试，请检查账号管理", message)
+        else:
+            logger.info("自动重连失败，%s", message)
+        session.event = ONLINE if ok else "attempt"
+        session.attempted = not ok
+        return
+    if ok:
+        if session.event != ONLINE:
+            if session.outage is not None and not session.attempted:
+                logger.info("网络自行恢复，无需重新登录")
+            else:
+                logger.info("网络连接正常" if session.event is None else "网络已恢复")
+        session.event = ONLINE
+        session.outage = None
+        session.attempted = False
+        return
+    if (session.declined and message.startswith("认证未通过")) or message.startswith("等待网络恢复"):
+        debug.info("%s", message)
+        return
+    if session.outage is not None and message.startswith("网络连接异常"):
+        if time.monotonic() - session.outage >= 60 and not session.warned:
+            logger.info("网络持续异常，请检查网线或 Wi-Fi 连接")
+            session.warned = True
+    if message != session.event:
+        logger.info("%s", message)
+        session.event = message
+
+
 def main(action):
     os.umask(0o077)
     cfg = read_config()
@@ -586,12 +712,19 @@ def main(action):
         local_login()
     if action == "validate":
         if cfg.get("mode") == "unconfigured":
-            raise ValueError("请按 [6] 配置登录")
+            raise ValueError("请按 [4] 配置登录")
         credentials(cfg, "")
         return 0
-    init_log(cfg["max_log_days"])
+    init_log(cfg["max_log_days"] if action == "run" else None)
     if action in ("check", "test"):
-        ok, message = check(action == "test")
+        try:
+            ok, message = check(action == "test")
+        except ValueError as exc:
+            debug.info("手动检测中止，%s", type(exc).__name__)
+            raise
+        debug.info("手动操作结果 %s", message)
+        if message.startswith("校园网门户可达"):
+            message = "外网检测失败，校园网没有要求重新登录"
         logger.info("%s：%s", "测试登录" if action == "test" else "手动检测", message)
         print(message)
         return 0 if ok else 1
@@ -602,32 +735,31 @@ def main(action):
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     interval = cfg["check_interval"]
-    logger.info("守护进程启动，检测间隔 %d 秒", interval)
+    logger.info("自动守护已启动，检测间隔 %d 秒", interval)
     if cfg.get("mode") == "shunet":
         try:
             local_login()
-            logger.info("已核对本人校园网登录信息来源")
+            debug.info("已核对本机登录配置")
         except ValueError as exc:
             logger.info("%s", exc)
     session = SafariSession()
-    last = None
     day = time.localtime().tm_yday
     try:
         while True:
+            monitor(session)
             try:
-                ok, message = check(session=session)
-            except ValueError as exc:
-                ok, message = False, str(exc)
-            if message != last or (not ok and "失败" in message):
-                logger.info(message)
-            last = message
+                updated = read_config()
+                interval = updated["check_interval"]
+                cfg["max_log_days"] = updated["max_log_days"]
+            except ValueError:
+                pass
             time.sleep(interval)
             today = time.localtime().tm_yday
             if today != day:
                 prune_logs(cfg["max_log_days"])
                 day = today
     finally:
-        logger.info("守护进程停止")
+        logger.info("自动守护已停止")
 
 
 if __name__ == "__main__":

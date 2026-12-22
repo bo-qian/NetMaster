@@ -1,5 +1,5 @@
 #!/bin/bash
-# 当前用户的 LaunchAgent。启动后随登录运行，停止时一并取消登录启动。
+# 当前会话和登录启动可以独立控制。
 set -eu
 umask 077
 cd "$HOME/.netmaster"
@@ -11,10 +11,21 @@ loaded() { launchctl print "$domain/$label" >/dev/null 2>&1; }
 
 case "${1:-menu}" in
     menu) exec "$python" netmaster_tui.py ;;
-    start|restart)
+    pause)
+        if loaded; then launchctl bootout "$domain/$label"; fi
+        echo "守护已暂停，登录启动设置不变"
+        ;;
+    disable)
+        rm -f "$plist"
+        echo "登录启动已关闭"
+        ;;
+    start|restart|resume|reload|enable)
         "$python" netmaster_daemon.py validate
-        if loaded; then
-            if [[ $1 = start ]]; then exec ./ctl.sh status; fi
+        if [[ $1 = resume || $1 = reload ]] && [[ ! -f "$plist" ]]; then
+            plist="$PWD/session.plist"
+        fi
+        if [[ $1 != enable ]] && loaded; then
+            if [[ $1 = start || $1 = resume ]]; then exec ./ctl.sh status; fi
             launchctl bootout "$domain/$label"
         fi
         mkdir -p "${plist%/*}"
@@ -28,7 +39,9 @@ tmp = path.with_suffix(".tmp")
 tmp.write_bytes(plistlib.dumps(job))
 os.replace(tmp, path)
 PY
-        launchctl bootstrap "$domain" "$plist" || { rm -f "$plist"; exit 1; }
+        if [[ $1 = enable ]]; then echo "已开启登录启动"; exit 0; fi
+        launchctl bootstrap "$domain" "$plist"
+        if [[ $plist = "$PWD/session.plist" ]]; then echo "守护运行中，登录启动关闭"; exit 0; fi
         echo "守护已加载，登录后自动启动"
         ;;
     stop)
@@ -51,5 +64,5 @@ PY
     logs) touch logs/netmaster.log; exec tail -n 10 -F logs/netmaster.log ;;
     check|test) exec "$python" netmaster_daemon.py "$1" ;;
     configure) shift; exec "$python" capture_payload.py "$@" ;;
-    *) echo "用法: $0 {menu|start|stop|restart|status|logs|check|test|configure}" >&2; exit 2 ;;
+    *) echo "用法: $0 {menu|start|stop|restart|pause|resume|reload|enable|disable|status|logs|check|test|configure}" >&2; exit 2 ;;
 esac
