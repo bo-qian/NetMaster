@@ -1,5 +1,8 @@
 """离线测试。所有网络请求仅发往本机模拟门户。"""
+import io
 import json
+import os
+import re
 import tempfile
 import threading
 import unittest
@@ -10,6 +13,25 @@ from unittest.mock import patch
 import capture_payload as setup
 import netmaster_daemon as nm
 import netmaster_tui as tui
+
+
+class BannerTests(unittest.TestCase):
+    def test_layout(self):
+        for columns in (8, 32, 60, 80, 100, 120, 132, 160):
+            for rows in (24, 30):
+                with self.subTest(columns=columns, rows=rows), patch.object(
+                    tui.shutil, "get_terminal_size", return_value=os.terminal_size((columns, rows))
+                ), patch("sys.stdout", new_callable=io.StringIO) as output:
+                    tui.banner()
+                    lines = re.sub(r"\x1b\[[0-9;]*m", "", output.getvalue()).splitlines()
+                    self.assertLessEqual(max(map(tui.display_width, lines)), columns)
+                    self.assertEqual(len(set(map(tui.display_width, lines))), 1)
+                    if columns >= 80:
+                        self.assertIn("Campus Network Auto-Guardian", lines[-1])
+                    if columns >= 120:
+                        self.assertEqual(len(lines), 10 if rows >= 30 else 8)
+                        for mark, line in zip(tui.LOGO, lines[2 if rows >= 30 else 1:]):
+                            self.assertIn(mark + "    ", line)
 
 
 class Portal(BaseHTTPRequestHandler):
@@ -226,9 +248,6 @@ class NetworkTests(unittest.TestCase):
         self.assertFalse(tui.click_target(12, 16, 24, 2, size))
 
     def test_subpage_layout(self):
-        import io
-        import re
-        import os
         from contextlib import redirect_stdout
         self.keychain_fixture()
         for width in (40, 48, 80, 110):

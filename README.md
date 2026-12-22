@@ -114,7 +114,7 @@ cd NetMaster/macos
 
 ![NetMaster macOS 终端面板，显示网络和守护状态、最近日志及操作菜单](assets/screenshots/macos-terminal.png)
 
-*本机终端输出预览，账号已遮挡，日志时间为示例。*
+*macOS 原生终端截图（132 列 × 30 行），校园网账号已遮挡。*
 
 ## 常见问题
 

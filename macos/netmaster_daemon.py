@@ -623,7 +623,7 @@ def check(test=False, session=None):
                 if not ok:
                     return not test, "当前已联网，未验证本次登录"
                 if reconnect_test:
-                    return True, "重连测试通过：钥匙串登录成功，外网已恢复"
+                    return True, "重连测试通过：钥匙串登录成功，网络已恢复"
                 return True, "登录成功，网络已恢复"
         return False, "尚未确认外网恢复，将继续检测" if session is not None else "尚未确认外网恢复"
 

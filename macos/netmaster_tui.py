@@ -44,11 +44,25 @@ def display_width(s: str) -> int:
     return w
 
 
+# Two vertical pixels per cell keep the mark aligned with the six-row wordmark.
+LOGO = (
+    "        ▄▄▄▄██",
+    "   ▄██████▀▀  ",
+    "  ██████▄▄    ",
+    "     ▀▀█████▄ ",
+    "  ▄▄▄██████▀  ",
+    "██▀▀▀▀▀       ",
+)
+
+
 def banner():
     """NetMaster 彩色 ASCII 艺术字 banner"""
 
     size = shutil.get_terminal_size()
     columns, rows = size.columns or 80, size.lines or 24
+    if columns < 9:
+        print("NETMASTER"[:columns])
+        return
     letters = {
         'N': [
             "███╗    ██╗",
@@ -114,6 +128,12 @@ def banner():
     colors = [196, 202, 208, 214, 220, 226, 190, 154, 118]
 
     available = columns - 4
+    logo_width = len(LOGO[0]) + 4
+    minimum = sum(max(len(line.rstrip()) for line in letters[ch]) for ch in name)
+    if available >= minimum + 8 + logo_width:
+        available -= logo_width
+    else:
+        logo_width = 0
     total_content = sum(len(letters[ch][0]) for ch in name) + 16
     if available < total_content:
         widths = {ch: max(len(line.rstrip()) for line in lines) for ch, lines in letters.items()}
@@ -140,6 +160,10 @@ def banner():
             lines.append((text, width))
     subtitle = "Campus Network Auto-Guardian"
     content = max(width for _, width in lines)
+    if logo_width:
+        lines = [(f"\033[38;5;33m{mark}{C_RESET}    {text}", width + logo_width)
+                 for mark, (text, width) in zip(LOGO, lines)]
+        content += logo_width
     inner = min(columns - 2, content + 6)
     margin = " " * max(0, (columns - inner - 2) // 2)
     border = f"{C_BOLD}{C_CYAN}"
@@ -148,12 +172,15 @@ def banner():
     if rows >= 30:
         lines.insert(0, ("", 0))
         lines.append(("", 0))
-    if len(subtitle) <= inner:
-        lines.append((subtitle, len(subtitle)))
+    bottom = "═" * inner
+    if inner >= len(subtitle) + 8:
+        left = (inner - len(subtitle) - 4) // 2
+        right = inner - len(subtitle) - 4 - left
+        bottom = f"{'═' * left}  {C_RESET}{C_BOLD}{subtitle}{C_RESET}{border}  {'═' * right}"
     for text, width in lines:
         left = (inner - width) // 2
         print(f"{margin}{edge}{' ' * left}{text}{' ' * (inner - width - left)}{edge}")
-    print(f"{margin}{border}╚{'═' * inner}╝{C_RESET}")
+    print(f"{margin}{border}╚{bottom}╝{C_RESET}")
 
 
 def account():
@@ -255,6 +282,8 @@ def back():
 
 
 def log_row(line, width):
+    # Keep older entries consistent without rewriting the log file.
+    line = line.replace("外网已恢复", "网络已恢复")
     stamp, sep, body = fit(line.rstrip(), width).partition("] ")
     if not sep:
         return "  " + stamp
