@@ -2,6 +2,10 @@
 
 上海大学校园网自动登录守护程序。终端面板和管理命令沿用 Linux 版的操作习惯，由 macOS 的用户级 LaunchAgent 管理后台进程。
 
+![NetMaster macOS 终端面板，显示网络和守护状态、最近日志及操作菜单](../assets/screenshots/macos-terminal.png)
+
+*本机终端输出预览，账号已遮挡，日志时间为示例。*
+
 ## 安装与升级
 
 准备 Python 3.9 或更新版本，并安装包含 Swift 编译器的 Xcode 或 Command Line Tools。在仓库根目录运行以下命令，无需 sudo。

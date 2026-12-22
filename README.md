@@ -112,6 +112,10 @@ cd NetMaster/macos
 
 外网检测异常时，守护会在 3 秒后复查。短暂波动只写入调试日志。若检测到校园网明确要求认证，守护会直接进入重连流程。详见 [macOS 使用指南](macos/README.md)。
 
+![NetMaster macOS 终端面板，显示网络和守护状态、最近日志及操作菜单](assets/screenshots/macos-terminal.png)
+
+*本机终端输出预览，账号已遮挡，日志时间为示例。*
+
 ## 常见问题
 
 **已能上网，为什么守护还没开启？**
