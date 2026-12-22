@@ -7,8 +7,10 @@ func isPipe(_ fd: Int32) -> Bool {
 }
 
 let updateSmoke = CommandLine.arguments.dropFirst().elementsEqual(["--smoke-update"])
-let smoke = updateSmoke || CommandLine.arguments.dropFirst().elementsEqual(["--smoke"])
-guard smoke || (CommandLine.arguments.count == 1 && isPipe(0) && isPipe(1)) else { exit(2) }
+let saveSmoke = CommandLine.arguments.dropFirst().elementsEqual(["--smoke-save"])
+let saveOnly = saveSmoke || CommandLine.arguments.dropFirst().elementsEqual(["--save-only"])
+let smoke = saveSmoke || updateSmoke || CommandLine.arguments.dropFirst().elementsEqual(["--smoke"])
+guard smoke || ((CommandLine.arguments.count == 1 || saveOnly) && isPipe(0) && isPipe(1)) else { exit(2) }
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 app.finishLaunching()
@@ -19,7 +21,30 @@ if #available(macOS 11, *) {
     alert.icon = NSImage(systemSymbolName: "network", accessibilityDescription: "网络")
 }
 let panel = NSView(frame: NSRect(x: 0, y: 0, width: 330, height: 176))
-let account = NSTextField(frame: NSRect(x: 0, y: 129, width: 330, height: 24))
+// AppKit shares the field editor. Reset the restriction for the account field.
+func configureEditor(_ field: NSTextField, password: Bool) {
+    guard let editor = field.currentEditor() as? NSTextView else { return }
+    editor.allowedInputSourceLocales = password ? [NSAllRomanInputSourcesLocaleIdentifier] : nil
+    editor.isAutomaticQuoteSubstitutionEnabled = false
+    editor.isAutomaticDashSubstitutionEnabled = false
+    editor.isAutomaticSpellingCorrectionEnabled = false
+}
+final class LoginField: NSTextField {
+    var isPassword = false
+    override func becomeFirstResponder() -> Bool {
+        let result = super.becomeFirstResponder()
+        configureEditor(self, password: isPassword)
+        return result
+    }
+}
+final class SecretField: NSSecureTextField {
+    override func becomeFirstResponder() -> Bool {
+        let result = super.becomeFirstResponder()
+        configureEditor(self, password: true)
+        return result
+    }
+}
+let account = LoginField(frame: NSRect(x: 0, y: 129, width: 330, height: 24))
 if !smoke || updateSmoke {
     let input = updateSmoke ? Data("fixture".utf8) : FileHandle.standardInput.readDataToEndOfFile()
     if !input.isEmpty {
@@ -29,7 +54,7 @@ if !smoke || updateSmoke {
         alert.messageText = "NetMaster · 更新已保存的密码"
     }
 }
-let password = NSSecureTextField(frame: NSRect(x: 0, y: 70, width: 330, height: 24))
+let password = SecretField(frame: NSRect(x: 0, y: 70, width: 330, height: 24))
 for (field, title) in [(account, "校园网账号"), (password as NSTextField, "密码")] {
     let label = NSTextField(labelWithString: title)
     label.sizeToFit()
@@ -41,12 +66,13 @@ for (field, title) in [(account, "校园网账号"), (password as NSTextField, "
 }
 final class PasswordVisibility: NSObject {
     let masked: NSSecureTextField
-    let plain: NSTextField
+    let plain: LoginField
     var active: NSTextField { masked.isHidden ? plain : masked }
 
     init(_ field: NSSecureTextField) {
         masked = field
-        plain = NSTextField(frame: field.frame)
+        plain = LoginField(frame: field.frame)
+        plain.isPassword = true
         super.init()
         plain.isHidden = true
         plain.cell?.usesSingleLineMode = true
@@ -82,7 +108,13 @@ remember.state = .on
 remember.frame = NSRect(x: 0, y: 4, width: 330, height: 24)
 panel.addSubview(remember)
 alert.accessoryView = panel
-let submit = alert.addButton(withTitle: "登录")
+if saveOnly {
+    alert.messageText = "NetMaster · 保存账号"
+    alert.informativeText = "仅保存到本机钥匙串，不注销或验证账号。守护将在需要校园网认证时使用该账号。"
+    remember.state = .on
+    remember.isEnabled = false
+}
+let submit = alert.addButton(withTitle: saveOnly ? "保存" : "登录")
 let cancel = alert.addButton(withTitle: "取消")
 cancel.keyEquivalent = "\u{1b}"
 alert.window.initialFirstResponder = account.isEditable ? account : password
@@ -98,7 +130,10 @@ if smoke {
     password.stringValue = "demo"
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
         if !alert.window.isVisible { exit(3) }
+        alert.window.makeFirstResponder(password)
+        guard (password.currentEditor() as? NSTextView)?.allowedInputSourceLocales == [NSAllRomanInputSourcesLocaleIdentifier] else { exit(8) }
         reveal.performClick(nil)
+        guard (visibility.plain.currentEditor() as? NSTextView)?.allowedInputSourceLocales == [NSAllRomanInputSourcesLocaleIdentifier] else { exit(9) }
         guard visibility.active === visibility.plain, visibility.plain.stringValue == "demo" else { exit(5) }
         reveal.performClick(nil)
         guard visibility.active === password, visibility.plain.stringValue.isEmpty else { exit(6) }
@@ -117,6 +152,6 @@ while true {
         FileHandle.standardOutput.write(payload)
         break
     }
-    alert.informativeText = "请输入账号和密码。学校门户使用 HTTP，请仅在可信校园网登录。"
+    alert.informativeText = "请输入账号和密码。"
     alert.window.initialFirstResponder = user.isEmpty ? account : password
 }

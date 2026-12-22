@@ -62,7 +62,7 @@ class NetworkTests(unittest.TestCase):
         server.status, server.posts, server.restore, server.portal = 302, [], True, False
         server.reply = b'{"result":"success"}'
         address = "127.0.0.1:%d" % server.server_port
-        server.location = "http://" + address + "/eportal/index.jsp"
+        server.location = "http://" + address + "/eportal/index.jsp?wlanuserip=127.0.0.1"
         threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -261,15 +261,64 @@ class NetworkTests(unittest.TestCase):
             self.assertEqual(rendered.count("返回主页"), 2)
             self.assertTrue(all(tui.display_width(line) <= width for line in rendered.splitlines()))
 
+    def test_daemon_keychain_pipe(self):
+        with patch.dict(os.environ, NETMASTER_DAEMON="1"), patch.object(nm.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = b"fixture"
+            key = "b"*32
+            self.assertEqual(nm.keychain_data(key), b"fixture")
+            self.assertNotIn(key, str(run.call_args.args))
+            self.assertEqual(run.call_args.kwargs["input"], key.encode())
+            self.assertEqual(run.call_args.kwargs["stdout"], nm.subprocess.PIPE)
+            run.return_value.returncode = 1
+            with self.assertRaises(ValueError):
+                nm.keychain_data(key)
+
     def test_empty_menu(self):
         setup.save({"mode": "unconfigured"})
-        with patch("builtins.input", return_value="2") as ask, patch("builtins.print"), \
+        with patch("builtins.input", return_value="9") as ask, patch("builtins.print"), \
                 patch.object(setup.subprocess, "run") as stop:
             setup.configure()
             self.assertNotIn("[2]", ask.call_args.args[0])
             stop.assert_not_called()
         self.assertEqual(set(tui.disabled_actions(nm.profile_status(), "守护已停止")), {"2"})
         self.assertEqual(set(tui.disabled_actions(nm.profile_status(), "守护运行中")), {"2"})
+
+    def test_save_only_does_not_logout(self):
+        setup.save({"mode": "unconfigured"})
+        self.server.status = 204
+        data = dict(user="demo", password="dummy", save=True)
+        store = {}
+        def item(key, add=None):
+            if add:
+                store[key] = add
+            return store[key]
+        with patch.object(nm.vault, "item", side_effect=item), patch("builtins.print"), \
+                patch.object(setup, "native_login", return_value=data) as dialog, \
+                patch.object(nm, "prepare") as prepare, patch("builtins.input", side_effect=["2","n"]):
+            self.assertFalse(setup.configure())
+        dialog.assert_called_once_with(save_only=True)
+        prepare.assert_not_called()
+        self.assertFalse(self.server.posts)
+        self.assertNotIn("dummy", nm.CONFIG.read_text())
+        self.assertIn(nm.read_config()["key"], store)
+
+    def test_gateway_recheck_after_status_redirect(self):
+        self.keychain_fixture()
+        q = "wlanuserip=192.0.2.7&wlanacname=campus&token="
+        base = "http://" + nm.PORTAL_HOST + "/eportal/"
+        replies = [(200, "", "location='" + base + "index.jsp?" + q + "first'"),
+                   (302, base+"redirectortosuccess.jsp", ""), (302, base+"success.jsp", ""),
+                   (302, base+"index.jsp?" + q + "second", ""), (204, "", "")]
+        with patch.object(nm, "fetch", side_effect=replies):
+            self.assertTrue(nm.check()[0])
+        self.assertEqual(nm.parse_qs(self.server.posts[0][2].decode())["queryString"], [q+"second"])
+
+    def test_gateway_recheck_rejects_change(self):
+        q = "wlanuserip=192.0.2.7&wlanacname=campus"
+        for other in (q+"2", q.replace(".7", ".8")):
+            with patch.object(nm, "detect", side_effect=[(nm.PORTAL_ONLY,""),(nm.AUTH,other)]), self.assertRaises(ValueError):
+                nm.current_query(q)
 
     def test_active_menu(self):
         profile = nm.profile_status()
@@ -520,7 +569,6 @@ class NetworkTests(unittest.TestCase):
 
     def test_online_new_profile(self):
         self.server.status = 204
-        self.server.location += "?wlanuserip=127.0.0.1"
         self.server.portal = True
         original = nm.login
 
@@ -601,6 +649,87 @@ class NetworkTests(unittest.TestCase):
         self.addCleanup(change.stop)
         return change.start()
 
+    def test_missing_or_foreign_query_never_posts(self):
+        vault = self.keychain_fixture()
+        for query in ("", "wlanuserip=192.0.2.5", "wlanuserip=127.0.0.1&wlanuserip=1"):
+            with patch.object(nm, "detect", return_value=(nm.AUTH, query)), self.assertRaises(ValueError):
+                nm.check(session=nm.SafariSession())
+        vault.assert_not_called()
+        self.assertFalse(self.server.posts)
+
+    def test_add_account_with_portal_token(self):
+        setup.save({"mode": "unconfigured"})
+        self.server.location = self.server.location.split("?")[0] + "?wlanacname=campus&token=fresh"
+        store = {}
+        def save_fake(key, add=None, **kwargs):
+            if add:
+                store[key] = add
+            return store[key]
+        with patch.object(nm.vault, "item", side_effect=save_fake), patch("builtins.print"), \
+                patch.object(setup, "native_login", return_value=dict(user="demo", password="dummy", save=True)), \
+                patch("builtins.input", side_effect=["1", "n"]):
+            setup.configure()
+        self.assertEqual(nm.read_config()["mode"], "keychain")
+        self.assertNotIn("query", json.loads(next(iter(store.values()))))
+        self.assertEqual(len(self.server.posts), 1)
+
+    def test_retry_uses_only_direct_portal_query(self):
+        self.keychain_fixture()
+        for fresh in ("wlanuserip=127.0.0.1", "WLANUSERIP="+"a"*32, "token=new"):
+            with patch.object(nm, "detect", side_effect=[(nm.AUTH, "token=old"), (nm.AUTH, fresh)]) as probe, \
+                    patch.object(nm, "network", return_value=nm.ONLINE):
+                self.assertTrue(nm.check()[0])
+                probe.assert_called_with(portal_only=True)
+                self.assertEqual(nm.parse_qs(self.server.posts[-1][2].decode())["queryString"], [fresh])
+
+    def test_no_fallback_to_saved_params(self):
+        vault = self.keychain_fixture()
+        for fresh in ("", "wlanuserip=192.0.2.1", "wlanuserip=127.0.0.1&wlanuserip="):
+            with patch.object(nm, "detect", side_effect=[(nm.AUTH, ""), (nm.AUTH, fresh)]), self.assertRaises(ValueError):
+                nm.check()
+        vault.assert_not_called()
+        self.assertFalse(self.server.posts)
+
+    def test_old_log_display(self):
+        self.assertEqual(tui.log_text("外网探测 HTTP 204"), "网络检测 HTTP 204")
+        self.assertIn("网络已恢复", tui.log_row("外网已恢复", 80))
+
+    def test_legacy_keychain_rebuilds_request(self):
+        vault = self.keychain_fixture()
+        vault.return_value = json.dumps(dict(login_payload="userId=test&password=a%2Bb&queryString=old")).encode()
+        self.assertTrue(nm.check(session=nm.SafariSession())[0])
+        post = nm.parse_qs(self.server.posts[0][2].decode())
+        self.assertEqual(post["queryString"], ["wlanuserip=127.0.0.1"])
+        self.assertEqual(post["password"], ["a+b"])
+
+    def test_changed_route_before_post(self):
+        cfg = dict(self.cfg, source_ip="192.0.2.9")
+        self.assertFalse(nm.login(cfg)[0])
+        self.assertFalse(self.server.posts)
+
+    def test_bare_redirect_does_not_hide_new_query(self):
+        page = "http://" + nm.PORTAL_HOST + "/eportal/index.jsp"
+        with patch.object(nm, "fetch", side_effect=[(302, page, ""), (302, page+"?wlanuserip=127.0.0.1", "")]):
+            self.assertEqual(nm.detect(), (nm.AUTH, "wlanuserip=127.0.0.1"))
+
+    def test_wake_and_network_interrupt_poll(self):
+        session = nm.SafariSession()
+        session.retry_at = 10
+        with nm.subprocess.Popen([nm.sys.executable, "-c",
+                "import os; os.write(1,b'W'); os.read(0,1); os.write(1,b'N')"],
+                stdin=nm.subprocess.PIPE, stdout=nm.subprocess.PIPE) as helper:
+            nm.wait_for_check(helper, 2, session)
+            self.assertEqual(session.retry_at, 10)
+            helper.stdin.write(b"x")
+            helper.stdin.flush()
+            nm.wait_for_check(helper, 2, session)
+            self.assertEqual(session.retry_at, 0)
+
+    def test_event_fallback(self):
+        with patch.object(nm.time, "sleep") as sleep:
+            nm.wait_for_check(None, 20, nm.SafariSession())
+            sleep.assert_called_once_with(20)
+
     def test_reconnect_from_online(self):
         vault = self.keychain_fixture()
         before = nm.CONFIG.read_bytes()
@@ -613,7 +742,7 @@ class NetworkTests(unittest.TestCase):
             result = original(cfg, *args, **kwargs)
             if kwargs.get("logout"):
                 self.server.status = 302
-                self.server.location += "?fresh=1"
+                self.server.location += "&fresh=1"
             return result
 
         with patch.object(nm, "portal_account", return_value="demo"), patch("builtins.input", return_value="y"), \

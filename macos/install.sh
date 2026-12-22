@@ -17,8 +17,13 @@ fi
 
 # 编译失败时不触碰原程序和正在运行的守护。
 build=$(mktemp -d)
-trap 'rm -f "$build/NetMasterLogin"; rmdir "$build"' EXIT
+trap 'rm -rf "$build"' EXIT
 xcrun swiftc Login.swift -o "$build/NetMasterLogin"
+bash build_apps.sh "$build" "$dir/.venv/bin/python3"
+# 在临时目录验证启动器，不读取真实配置或凭据。
+ln -s "$dir/.venv" "$build/.venv"
+printf 'import http.client, ctypes, sys; assert sys.prefix.endswith(".venv") and sys.argv[1] == "validate"\n' > "$build/netmaster_daemon.py"
+"$build/NetMaster.app/Contents/MacOS/NetMaster" validate
 
 # 复用原启动项名称，升级时只恢复此前正在使用的守护。
 label=io.github.bo-qian.NetMaster
@@ -28,6 +33,9 @@ if launchctl print "gui/$UID/$label" >/dev/null 2>&1; then
     resume=yes
 fi
 install -m 700 "$build/NetMasterLogin" "$dir/NetMasterLogin"
+for app in NetMaster.app "NetMaster Helper.app"; do
+    ditto "$build/$app" "$dir/$app"
+done
 for file in netmaster_daemon.py vault.py netmaster_tui.py capture_payload.py netmaster.plist daemon_config.example.json; do
     install -m 600 "$file" "$dir/$file"
 done
@@ -45,5 +53,9 @@ line='alias netmaster="\"$HOME/.netmaster/netmaster\"" # NetMaster macOS'
 if [[ -n $rc ]] && ! grep -Fqx "$line" "$rc" 2>/dev/null; then
     printf '\n%s\n' "$line" >> "$rc"
 fi
-if [[ "$resume" = yes ]]; then "$dir/ctl.sh" resume; fi
+if [[ "$resume" = yes ]]; then
+    "$dir/ctl.sh" resume
+elif [[ -f "$HOME/Library/LaunchAgents/$label.plist" ]]; then
+    "$dir/ctl.sh" enable
+fi
 echo '安装完成。运行 ~/.netmaster/netmaster 或在新开 zsh / bash 终端输入 netmaster。'

@@ -281,9 +281,13 @@ def back():
     return prompt().lower()
 
 
+def log_text(line):
+    # 仅转换历史日志的显示文字，不改写文件。
+    return line.replace("外网探测", "网络检测").replace("外网", "网络")
+
+
 def log_row(line, width):
-    # Keep older entries consistent without rewriting the log file.
-    line = line.replace("外网已恢复", "网络已恢复")
+    line = log_text(line)
     stamp, sep, body = fit(line.rstrip(), width).partition("] ")
     if not sep:
         return "  " + stamp
@@ -552,7 +556,7 @@ def do_logs():
         page("运行记录")
         try:
             with LOG.open(encoding="utf-8", errors="replace") as stream:
-                lines = stream.readlines()
+                lines = [log_text(line) for line in stream]
         except OSError:
             lines = []
         summary_rows = show_summary()
@@ -566,7 +570,7 @@ def do_logs():
         option("f", "实时追踪", "Ctrl+C 停止追踪")
         option("a", "完整日志", "按 q 结束浏览")
         option("g", "搜索记录", "默认搜索重连")
-        option("d", "调试日志", "探测与认证细节")
+        option("d", "调试日志", "网络检测与校园网认证详情")
         choice = back()
         if choice in ("q", ""):
             return
@@ -576,11 +580,11 @@ def do_logs():
             except KeyboardInterrupt:
                 pass
         elif choice == "a" and LOG.is_file():
-            subprocess.run(["less", str(LOG)])
+            subprocess.run(["less"], input="".join(lines), text=True)
         elif choice == "d":
             path = LOG.with_name("debug.log")
             if path.is_file():
-                subprocess.run(["less", "+G", str(path)])
+                subprocess.run(["less", "+G"], input=log_text(path.read_text(errors="replace")), text=True)
             else:
                 prompt("暂无调试记录，按 Enter 返回")
         elif choice == "g":
@@ -633,6 +637,10 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        if sys.argv[1:] == ["--format-log"]:
+            for line in sys.stdin:
+                print(log_text(line), end="", flush=True)
+        else:
+            main()
     except (EOFError, KeyboardInterrupt):
         print()

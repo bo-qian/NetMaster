@@ -11,6 +11,7 @@ import http.client
 import json
 import logging
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -31,7 +32,7 @@ PORTAL = "http://" + PORTAL_HOST
 PROBE = "connect.rom.miui.com"
 APPLE_PROBE = "http://captive.apple.com/hotspot-detect.html"
 LOGIN_FILE = Path.home() / "Documents/shunetreLogin.py"
-PORTAL_ONLY = "门户可达，未确认外网"
+PORTAL_ONLY = "门户可达，未确认联网"
 ONLINE, AUTH, UNKNOWN = "已联网", "需要校园网认证", "未确认联网"
 logger = logging.getLogger("netmaster")
 debug = logging.getLogger("netmaster.diagnostics")
@@ -222,12 +223,16 @@ def redirect(address, location, body):
     return ""
 
 
-def detect(link=None):
+def detect(link=None, *, portal_only=False, recheck=False):
     """返回状态与当次门户参数。未知网络、普通重定向均不提交登录。"""
     base = "http://" + PORTAL_HOST
     checked = set()
     reachable = False
-    for probe in ("http://" + PROBE + "/generate_204", APPLE_PROBE, base + "/"):
+    needs_auth = False
+    probes = (base + "/",) if portal_only else ("http://" + PROBE + "/generate_204", APPLE_PROBE, base + "/")
+    if recheck:
+        probes = (APPLE_PROBE, "http://" + PROBE + "/generate_204")
+    for probe in probes:
         address = probe
         for _ in range(4):
             if not address or address in checked:
@@ -244,11 +249,11 @@ def detect(link=None):
                 if path not in ("/", "/eportal/", "/eportal/index.jsp",
                                 "/eportal/redirectortosuccess.jsp", "/eportal/redirect.jsp"):
                     break
-                if path == "/eportal/index.jsp" and not link:
-                    return AUTH, ""
+                if path == "/eportal/index.jsp":
+                    needs_auth = True
             try:
                 status, location, body = fetch(address, link)
-                debug.info("%s HTTP %d", "外网探测" if external else "校园网门户", status)
+                debug.info("%s HTTP %d", "网络检测" if external else "校园网门户", status)
                 if external:
                     if (probe == APPLE_PROBE and status == 200 and
                             re.search(r"<body>\s*Success\s*</body>", body, re.I)):
@@ -258,12 +263,13 @@ def detect(link=None):
                 if not external and portal_url(address) and status in (200, 301, 302, 303, 307, 308):
                     reachable = True
                     if status == 200 and "eportal" in body.lower() and "loginlink" in body.lower():
-                        if not link:
-                            return AUTH, ""
+                        needs_auth = True
                 address = redirect(address, location, body)
             except (OSError, ValueError, http.client.HTTPException) as error:
-                debug.info("探测异常 %s", type(error).__name__)
+                debug.info("网络检测异常 %s", type(error).__name__)
                 break
+    if needs_auth and not link:
+        return AUTH, ""
     return (PORTAL_ONLY if reachable else UNKNOWN), ""
 
 
@@ -376,8 +382,27 @@ def prepare(before_logout=None):
     raise ValueError("未检测到认证页面，旧配置已保留")
 
 
+def keychain_data(key):
+    # Keychain items created by the setup dialog belong to its Python executable.
+    # Use the same executable on demand, with anonymous pipes in both directions.
+    if os.environ.get("NETMASTER_DAEMON") != "1":
+        return vault.item(key)
+    env = os.environ.copy()
+    env.pop("__PYVENV_LAUNCHER__", None)
+    reader = "import sys,vault; sys.stdout.buffer.write(vault.item(sys.stdin.read()))"
+    try:
+        result = subprocess.run([ROOT / ".venv/bin/python3", "-E", "-s", "-c", reader],
+                                cwd=ROOT, input=key.encode(), stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, env=env, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        raise ValueError("钥匙串读取程序未响应，请检查安装和解锁状态") from None
+    if result.returncode or not result.stdout:
+        raise ValueError("无法读取钥匙串，请解锁或检查账号配置")
+    return result.stdout
+
+
 def read_secret(cfg):
-    secret = json.loads(vault.item(cfg["key"]))
+    secret = json.loads(keychain_data(cfg["key"]))
     if not isinstance(secret, dict):
         raise ValueError("钥匙串配置格式无效")
     if "login_payload" in secret:
@@ -385,8 +410,7 @@ def read_secret(cfg):
         fields = parse_qs(body) if isinstance(body, str) else {}
         if not fields.get("userId") or not any(fields.get(k) for k in ("password", "pwd", "mm", "pass")):
             raise ValueError("钥匙串登录信息不完整")
-    elif not (all(isinstance(secret.get(k), str) and secret[k] for k in ("user", "password"))
-              and isinstance(secret.get("query"), str)):
+    elif not all(isinstance(secret.get(k), str) and secret[k] for k in ("user", "password")):
         raise ValueError("钥匙串登录信息不完整")
     return secret
 
@@ -454,11 +478,74 @@ def record_auth(ok, message):
 def credentials(cfg, query, secret=None):
     if cfg.get("mode") != "keychain":
         return cfg
+    query, source = current_query(query)
     if secret is None:
         secret = read_secret(cfg)
     if "login_payload" in secret:
-        return secret
-    return manual_profile(secret["user"], secret["password"], query or secret["query"])
+        fields = parse_qs(secret["login_payload"])
+        password = next(fields[k][0] for k in ("password", "pwd", "mm", "pass") if fields.get(k))
+        user = fields["userId"][0]
+    else:
+        user, password = secret["user"], secret["password"]
+    return dict(manual_profile(user, password, query), source_ip=source)
+
+
+def portal_source():
+    # UDP connect selects the route without sending a datagram.
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect((urlsplit("http://" + PORTAL_HOST).hostname, 80))
+            return sock.getsockname()[0]
+    except OSError:
+        raise ValueError("校园网线路尚未就绪，未提交登录") from None
+
+
+def query_addresses(query):
+    if len(query) > 8192 or any(ord(c) < 32 for c in query):
+        raise ValueError("校园网认证参数格式异常，未提交登录")
+    fields = parse_qs(query, keep_blank_values=True, max_num_fields=100)
+    return [value for key, values in fields.items() if key.lower() == "wlanuserip"
+            for value in values]
+
+
+def gateway_identity(query):
+    # Compare only stable gateway fields. Never log URLs, addresses or tokens.
+    fields = parse_qs(query, keep_blank_values=True, max_num_fields=100)
+    return {k.lower(): v for k, v in fields.items()
+            if k.lower() in ("wlanacname", "wlanacip", "nasip", "wlanacmac")
+            and len(v) == 1 and v[0].strip()}
+
+
+def current_query(query):
+    source = portal_source()
+    addresses = query_addresses(query)
+    if addresses == [source]:
+        return query, source
+    # A probe redirect can be incomplete or belong to the previous route.
+    # The portal root may redirect to a status page, not the login page.
+    debug.info("网络检测返回%s，向校园网门户重新获取参数",
+               "不同的地址" if addresses else "无明文地址的参数")
+    state, fresh = detect(portal_only=True)
+    if state != AUTH or not fresh:
+        if len(addresses) != 1 or not addresses[0] or not gateway_identity(query):
+            raise ValueError("缺少可复核的校园网登录参数，未提交登录")
+        debug.info("门户首页未提供登录参数，重新检测校园网登录跳转")
+        state, fresh = detect(recheck=True)
+        if state != AUTH or not fresh or source != portal_source():
+            raise ValueError("未能在同一线路复核校园网登录跳转，未提交登录")
+        if query_addresses(fresh) != addresses or gateway_identity(fresh) != gateway_identity(query):
+            raise ValueError("两次校园网登录跳转的地址或网关不一致，未提交登录")
+        return fresh, source
+    if source != portal_source():
+        raise ValueError("获取参数时网络线路发生变化，请重试")
+    addresses = query_addresses(fresh)
+    # Some portals encode the client address as a long hexadecimal token.
+    encoded = len(addresses) == 1 and re.fullmatch(r"[0-9a-fA-F]{32,256}", addresses[0])
+    if addresses and addresses != [source] and not encoded:
+        raise ValueError("校园网门户返回的地址与当前线路不符，未提交登录")
+    if not addresses and not parse_qs(fresh) and not re.fullmatch(r"[A-Za-z0-9_%-]{32,}", fresh):
+        raise ValueError("校园网门户未返回可用参数，未提交登录")
+    return fresh, source
 
 
 def manual_profile(user, password, query):
@@ -479,6 +566,10 @@ def login(cfg, link=None, *, logout=False):
     conn = None
     try:
         conn = connection(PORTAL_HOST, 10, link)
+        if cfg.get("source_ip") and not logout:
+            conn.connect()
+            if conn.sock.getsockname()[0] != cfg["source_ip"]:
+                return False, "认证期间线路发生变化，未提交登录"
         method = "logout" if logout else "login"
         conn.request("POST", "/eportal/InterFace.do?method=" + method,
                      cfg["login_payload"].encode("utf-8"), headers)
@@ -543,7 +634,7 @@ def check(test=False, session=None):
         if session is not None:
             debug.info("检测结果 %s", state)
             if state in (UNKNOWN, PORTAL_ONLY) and session.outage is None:
-                debug.info("3 秒后复查外网及认证状态")
+                debug.info("3 秒后复查网络连接和校园网认证状态")
                 time.sleep(3)
                 state, query = detect(link)
                 debug.info("复查结果 %s", state)
@@ -609,7 +700,7 @@ def check(test=False, session=None):
         if reconnect_test:
             if not ok:
                 return False, "重连测试未通过：" + message
-            print("[3/3] 校园网认证成功，正在检查外网…", flush=True)
+            print("[3/3] 校园网认证成功，正在检测网络连接…", flush=True)
         if not ok and "已在线" not in message:
             if session is not None and message.startswith("认证被拒"):
                 session.declined = True
@@ -625,7 +716,7 @@ def check(test=False, session=None):
                 if reconnect_test:
                     return True, "重连测试通过：钥匙串登录成功，网络已恢复"
                 return True, "登录成功，网络已恢复"
-        return False, "尚未确认外网恢复，将继续检测" if session is not None else "尚未确认外网恢复"
+        return False, "尚未确认网络恢复，将继续检测" if session is not None else "尚未确认网络恢复"
 
 
 def daily_stats(path):
@@ -675,7 +766,7 @@ def monitor(session):
         elif ok:
             logger.info("网络已恢复，校园网返回账号已在线，本次重连验证失败")
         elif session.result:
-            logger.info("自动重连失败，认证已通过，外网仍不可用")
+            logger.info("自动重连失败，认证已通过，网络仍不可用")
         elif session.declined:
             logger.info("自动重连失败，%s。已暂停重试，请检查账号管理", message)
         else:
@@ -705,6 +796,26 @@ def monitor(session):
         session.event = message
 
 
+def wait_event(helper, interval):
+    if helper is None or helper.poll() is not None:
+        time.sleep(interval)
+        return b""
+    if select.select([helper.stdout], [], [], interval)[0]:
+        events = os.read(helper.stdout.fileno(), 4096)
+        if events:
+            return events
+        logger.warning("事件监听已停止，继续定时检测")
+    return b""
+
+
+def wait_for_check(helper, interval, session):
+    events = wait_event(helper, interval)
+    if b"N" in events and not session.declined:
+        session.retry_at = 0
+    if events:
+        debug.info("收到%s通知，立即复查", "唤醒" if b"W" in events else "网络变化")
+
+
 def main(action):
     os.umask(0o077)
     cfg = read_config()
@@ -713,7 +824,8 @@ def main(action):
     if action == "validate":
         if cfg.get("mode") == "unconfigured":
             raise ValueError("请按 [4] 配置登录")
-        credentials(cfg, "")
+        if cfg.get("mode") == "keychain":
+            read_secret(cfg)
         return 0
     init_log(cfg["max_log_days"] if action == "run" else None)
     if action in ("check", "test"):
@@ -724,7 +836,7 @@ def main(action):
             raise
         debug.info("手动操作结果 %s", message)
         if message.startswith("校园网门户可达"):
-            message = "外网检测失败，校园网没有要求重新登录"
+            message = "网络检测失败，校园网没有要求重新登录"
         logger.info("%s：%s", "测试登录" if action == "test" else "手动检测", message)
         print(message)
         return 0 if ok else 1
@@ -743,6 +855,15 @@ def main(action):
         except ValueError as exc:
             logger.info("%s", exc)
     session = SafariSession()
+    try:
+        helper = subprocess.Popen([ROOT / "NetMaster Helper.app/Contents/MacOS/NetMaster Helper"], stdout=subprocess.PIPE)
+        if not select.select([helper.stdout], [], [], 3)[0] or helper.stdout.read(1) != b"R":
+            helper.kill()
+            helper.wait()
+            raise OSError
+    except OSError:
+        helper = None
+        logger.warning("事件监听不可用，继续定时检测")
     day = time.localtime().tm_yday
     try:
         while True:
@@ -753,12 +874,15 @@ def main(action):
                 cfg["max_log_days"] = updated["max_log_days"]
             except ValueError:
                 pass
-            time.sleep(interval)
+            wait_for_check(helper, interval, session)
             today = time.localtime().tm_yday
             if today != day:
                 prune_logs(cfg["max_log_days"])
                 day = today
     finally:
+        if helper is not None:
+            helper.terminate()
+            helper.wait()
         logger.info("自动守护已停止")
 
 

@@ -31,9 +31,9 @@ for key in account_keys(cfg):
     nm.vault.item(key, delete=True)
 END
 fi
-rm -f session.plist NetMasterLogin netmaster geckodriver netmaster_tui.py vault.py netmaster_daemon.py capture_payload.py ctl.sh \
+rm -f session.plist NetworkEvents "NetMaster Helper" NetMasterLogin netmaster geckodriver netmaster_tui.py vault.py netmaster_daemon.py capture_payload.py ctl.sh \
     daemon_config.example.json netmaster.plist .login.lock uninstall.sh
-rm -rf .venv __pycache__
+rm -rf .venv __pycache__ NetMaster.app "NetMaster Helper.app"
 if [[ $answer = purge ]]; then
     rm -f .auth-rejected daemon_config.json logs/netmaster.log logs/netmaster.log.1 logs/debug.log logs/debug.log.1 logs/today.json
     rm -rf firefox-profile

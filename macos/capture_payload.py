@@ -32,8 +32,11 @@ def confirm(prompt):
     return ui.prompt(prompt + " [y/N]").lower() == "y"
 
 
-def native_login(username=""):
-    result = subprocess.run([str(ROOT / "NetMasterLogin")], input=username.encode(), stdout=subprocess.PIPE,
+def native_login(username="", *, save_only=False):
+    command = [str(ROOT / "NetMasterLogin")]
+    if save_only:
+        command.append("--save-only")
+    result = subprocess.run(command, input=username.encode(), stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL)
     if result.returncode == 1:
         return None
@@ -58,10 +61,10 @@ def verify(candidate):
     for delay in (1, 2, 4):
         time.sleep(delay)
         if network() == ONLINE:
-            print("认证成功，外网连接已恢复。")
+            print("认证成功，网络连接已恢复。")
             return
-    nm.logger.info("账号验证失败，学校已接受登录，外网仍不可用")
-    raise ValueError("学校已接受登录，但未确认外网恢复，旧配置已保留")
+    nm.logger.info("账号验证失败，学校已接受登录，网络仍不可用")
+    raise ValueError("学校已接受登录，但未确认网络恢复，旧配置已保留")
 
 
 def replace_profile(previous, cfg, secret=None):
@@ -133,8 +136,8 @@ def legacy_configure():
     if data is None:
         print("已取消，原配置已保留。")
         return False
-    secret = dict(user=data["user"], password=data["password"], query=query)
-    verify(nm.manual_profile(**secret))
+    secret = dict(user=data["user"], password=data["password"])
+    verify(nm.credentials({"mode": "keychain"}, query, secret))
     if not data["save"]:
         print("仅本次登录，原自动认证配置未更改。")
         return False
@@ -215,10 +218,19 @@ def configure():
         ui.option("5", "注销校园网", "暂停守护并保留账号", ui.C_YELLOW)
     else:
         ui.option("1", "登录并添加账号")
+        ui.option("2", "先保存账号", "不注销，稍后验证")
     choice = ui.back()
     if choice in ("q", ""):
         return None
     if not keys:
+        if choice == "2":
+            data = native_login(save_only=True)
+            if not data or not data["save"]:
+                return False
+            replace_profile({}, cfg, dict(user=data["user"], password=data["password"]))
+            nm.logger.info("已保存账号，尚未验证校园网认证")
+            print("已保存至钥匙串，尚未验证。下次需要校园网认证时由守护尝试登录。")
+            return confirm("启动守护并启用登录启动？")
         if choice != "1":
             return False
         choice = "2"
@@ -283,8 +295,8 @@ def configure():
         query = nm.prepare()
         if query is None:
             return False
-        secret = dict(user=data["user"], password=data["password"], query=query)
-        verify(nm.manual_profile(**secret))
+        secret = dict(user=data["user"], password=data["password"])
+        verify(nm.credentials({"mode": "keychain"}, query, secret))
         if not data["save"]:
             print("仅本次登录，原自动认证配置未更改。")
             return False

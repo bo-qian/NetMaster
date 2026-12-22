@@ -33,7 +33,8 @@ case "${1:-menu}" in
 import os, plistlib, sys
 from pathlib import Path
 job = plistlib.loads(Path("netmaster.plist").read_bytes())
-job["ProgramArguments"] = [sys.executable, str(Path.cwd() / "netmaster_daemon.py")]
+daemon = Path.cwd() / "NetMaster.app/Contents/MacOS/NetMaster"
+job["ProgramArguments"] = [str(daemon), "run"]
 path = Path(sys.argv[1])
 tmp = path.with_suffix(".tmp")
 tmp.write_bytes(plistlib.dumps(job))
@@ -61,7 +62,7 @@ PY
         fi
         if [[ -f "$plist" ]]; then echo "登录启动已启用"; else echo "登录启动已关闭"; fi
         ;;
-    logs) touch logs/netmaster.log; exec tail -n 10 -F logs/netmaster.log ;;
+    logs) touch logs/netmaster.log; tail -n 10 -F logs/netmaster.log | "$python" netmaster_tui.py --format-log ;;
     check|test) exec "$python" netmaster_daemon.py "$1" ;;
     configure) shift; exec "$python" capture_payload.py "$@" ;;
     *) echo "用法: $0 {menu|start|stop|restart|pause|resume|reload|enable|disable|status|logs|check|test|configure}" >&2; exit 2 ;;
