@@ -33,7 +33,7 @@ def confirm(prompt):
 
 
 def native_login(username="", *, save_only=False):
-    command = [str(ROOT / "NetMasterLogin")]
+    command = [str(Path.home() / "Applications/NetMaster.app/Contents/MacOS/NetMasterLogin")]
     if save_only:
         command.append("--save-only")
     result = subprocess.run(command, input=username.encode(), stdout=subprocess.PIPE,

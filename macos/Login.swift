@@ -17,8 +17,9 @@ app.finishLaunching()
 let alert = NSAlert()
 alert.messageText = "NetMaster · 校园网登录"
 alert.informativeText = "上海大学  ·  shu\n学校门户使用 HTTP，请仅在可信校园网登录。保存后将使用该账号自动重连。"
-if #available(macOS 11, *) {
-    alert.icon = NSImage(systemSymbolName: "network", accessibilityDescription: "网络")
+if let icon = Bundle.main.url(forResource: "NetMaster", withExtension: "icns").flatMap({ NSImage(contentsOf: $0) }) {
+    app.applicationIconImage = icon
+    alert.icon = icon
 }
 let panel = NSView(frame: NSRect(x: 0, y: 0, width: 330, height: 176))
 // AppKit shares the field editor. Reset the restriction for the account field.

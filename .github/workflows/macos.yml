@@ -1,0 +1,63 @@
+name: macOS packages
+on:
+  workflow_dispatch:
+  push:
+    branches: ['release/macos-*']
+    tags: ['macos-v*']
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test and package
+        working-directory: macos
+        run: |
+          set -euo pipefail
+          version=$(cat VERSION)
+          if [[ "$GITHUB_REF" == refs/tags/macos-v* ]]; then version=${GITHUB_REF_NAME#macos-v}; fi
+          python3 -B -m unittest test_netmaster
+          ./package.sh "$version" "$RUNNER_TEMP/packages"
+          ./test_package.sh "$RUNNER_TEMP"/packages/*.dmg
+          ./test_bootstrap.sh "$RUNNER_TEMP"/packages/*.dmg "$version"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NetMaster-${{ matrix.runner }}
+          path: ${{ runner.temp }}/packages/
+          if-no-files-found: error
+  draft:
+    if: startsWith(github.ref, 'refs/tags/macos-v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Verify both architectures and prepare release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd packages
+          sha256sum -c NetMaster-macOS-{arm64,x86_64}.dmg.sha256
+          bash ../macos/generate_cask.sh "${GITHUB_REF_NAME#macos-v}" > netmaster.rb
+          ruby -c netmaster.rb
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-beta.* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --draft "${flags[@]}" --verify-tag --latest=false \
+            --title "NetMaster macOS ${GITHUB_REF_NAME#macos-v}" \
+            --notes "Ad hoc signed, not notarized. Choose arm64 for Apple silicon or x86_64 for Intel." \
+            *.dmg *.sha256 netmaster.rb

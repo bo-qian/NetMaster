@@ -3,6 +3,7 @@ import io
 import json
 import os
 import re
+import socket
 import tempfile
 import threading
 import unittest
@@ -12,6 +13,7 @@ from unittest.mock import patch
 
 import capture_payload as setup
 import netmaster_daemon as nm
+import trusted
 import netmaster_tui as tui
 
 
@@ -76,11 +78,53 @@ class NetworkTests(unittest.TestCase):
             change = patch.multiple(target, **kwargs)
             change.start()
             self.addCleanup(change.stop)
+        self.link = dict(device="en0", router="127.0.0.2", ip="127.0.0.1", name="Fixture", kind="Wi-Fi")
+        for change in (patch.object(trusted, "FILE", root / "trusted.json"),
+                       patch.object(trusted, "current", return_value=self.link)):
+            change.start()
+            self.addCleanup(change.stop)
+        trusted.add(self.link)
         self.cfg = {"login_payload": "userId=testuser&password=fake%2B", "headers": {"User-Agent": "Fixture"}}
         setup.save(self.cfg)
 
+    def test_unknown_network_never_reads_credentials(self):
+        vault = self.keychain_fixture()
+        for link in (None, dict(self.link, name="Guest"), dict(self.link, router="127.0.0.3"),
+                     dict(self.link, device="en2"), dict(self.link, ip="127.0.0.9")):
+            with patch.object(trusted, "current", return_value=link):
+                self.assertFalse(nm.check(session=nm.MonitorSession())[0])
+        vault.assert_not_called()
+        self.assertFalse(self.server.posts)
+
+    def test_network_changed_during_auth(self):
+        self.keychain_fixture()
+        with patch.object(trusted, "current", side_effect=[self.link, None]):
+            self.assertFalse(nm.check(session=nm.MonitorSession())[0])
+        self.assertFalse(self.server.posts)
+
+    def test_trust_menu_remove_and_add(self):
+        with patch("builtins.print"), patch("builtins.input", side_effect=["2", "1", "q"]):
+            tui.manage_trust()
+        self.assertFalse(trusted.allowed(self.link))
+        with patch("builtins.print"), patch("builtins.input", side_effect=["1", "y", "q"]):
+            tui.manage_trust()
+        self.assertTrue(trusted.allowed(self.link))
+        self.assertNotIn("ip", trusted.entries()[0])
+
+    def test_permissions_can_refresh(self):
+        with patch.object(trusted, "query", return_value="notifications=2 ssid=true") as read, \
+                patch("builtins.print"), patch("builtins.input", side_effect=["r", "q"]):
+            tui.permissions()
+        self.assertEqual(read.call_count, 2)
+
+    def test_invalid_trust_fails_closed(self):
+        trusted.FILE.write_text("invalid")
+        self.assertFalse(trusted.allowed(self.link))
+        self.assertFalse(nm.check()[0])
+        self.assertFalse(self.server.posts)
+
     def test_transient_probe_is_debug_only(self):
-        session = nm.SafariSession()
+        session = nm.MonitorSession()
         session.event = nm.ONLINE
         with patch.object(nm, "network", return_value=nm.PORTAL_ONLY), \
                 patch.object(nm, "detect", return_value=(nm.ONLINE, "")), \
@@ -93,7 +137,7 @@ class NetworkTests(unittest.TestCase):
         self.assertFalse(self.server.posts)
 
     def test_outage_single_warning_and_recovery(self):
-        session = nm.SafariSession()
+        session = nm.MonitorSession()
         with patch.object(nm, "network", side_effect=[nm.UNKNOWN]*4+[nm.ONLINE]), \
                 patch.object(nm, "detect", return_value=(nm.UNKNOWN, "")), \
                 patch.object(nm.time, "monotonic", side_effect=[0,0,20,20,61,61,81,81]), \
@@ -108,7 +152,7 @@ class NetworkTests(unittest.TestCase):
     def test_automatic_stats_and_redaction(self):
         path = nm.LOG.with_name("today.json")
         with self.assertLogs(nm.debug, "INFO") as trace, self.assertLogs(nm.logger, "INFO") as events:
-            nm.monitor(nm.SafariSession())
+            nm.monitor(nm.MonitorSession())
         self.assertIn("自动重连成功", events.output[-1])
         self.assertNotIn("testuser", str(trace.output))
         self.assertNotIn("fake", str(trace.output))
@@ -117,7 +161,7 @@ class NetworkTests(unittest.TestCase):
         self.server.status = 302
         self.server.restore = False
         self.server.reply = b'{"result":"fail"}'
-        session = nm.SafariSession()
+        session = nm.MonitorSession()
         nm.monitor(session)
         nm.monitor(session)
         stats = nm.daily_stats(path)
@@ -128,7 +172,7 @@ class NetworkTests(unittest.TestCase):
 
     def test_manual_lock_is_quiet(self):
         with nm.exclusive(), patch.object(nm.logger,"info") as info, self.assertLogs(nm.debug,"INFO"):
-            nm.monitor(nm.SafariSession())
+            nm.monitor(nm.MonitorSession())
             info.assert_not_called()
 
     def test_stats_average(self):
@@ -196,7 +240,7 @@ class NetworkTests(unittest.TestCase):
 
     def test_safari_once_per_outage(self):
         setup.save({"mode": "safari"})
-        session = nm.SafariSession()
+        session = nm.MonitorSession()
         with patch.object(nm.subprocess, "run") as launch:
             self.assertFalse(nm.check(session=session)[0])
             self.assertFalse(nm.check(session=session)[0])
@@ -501,7 +545,7 @@ class NetworkTests(unittest.TestCase):
         with patch.object(nm, "interface_link", return_value=link), \
                 patch.object(nm, "detect", side_effect=[(nm.AUTH, q), (nm.ONLINE, "")]), \
                 patch.object(nm, "connection", side_effect=lambda h, t, l: nm.http.client.HTTPConnection(h,timeout=t)):
-            self.assertTrue(nm.check(session=nm.SafariSession())[0])
+            self.assertTrue(nm.check(session=nm.MonitorSession())[0])
         post = nm.parse_qs(self.server.posts[0][2].decode())
         self.assertEqual(post['queryString'], [q])
         self.assertEqual(post['password'], ['sample&+word'])
@@ -556,7 +600,7 @@ class NetworkTests(unittest.TestCase):
     def test_no_repeated_rejections(self):
         self.server.restore = False
         self.server.reply = b'{"result":"fail"}'
-        session = nm.SafariSession()
+        session = nm.MonitorSession()
         self.assertFalse(nm.check(session=session)[0])
         self.assertFalse(nm.check(session=session)[0])
         self.assertEqual(len(self.server.posts), 1)
@@ -604,7 +648,7 @@ class NetworkTests(unittest.TestCase):
             self.assertIn(b"password=dummy%2B", self.server.posts[1][2])
             launch.assert_called_once()
             self.server.status = 302
-            self.assertTrue(nm.check(session=nm.SafariSession())[0])
+            self.assertTrue(nm.check(session=nm.MonitorSession())[0])
             with patch.object(setup.subprocess, "run") as stop:
                 stop.return_value.returncode = 0
                 setup.configure()
@@ -653,7 +697,7 @@ class NetworkTests(unittest.TestCase):
         vault = self.keychain_fixture()
         for query in ("", "wlanuserip=192.0.2.5", "wlanuserip=127.0.0.1&wlanuserip=1"):
             with patch.object(nm, "detect", return_value=(nm.AUTH, query)), self.assertRaises(ValueError):
-                nm.check(session=nm.SafariSession())
+                nm.check(session=nm.MonitorSession())
         vault.assert_not_called()
         self.assertFalse(self.server.posts)
 
@@ -697,7 +741,7 @@ class NetworkTests(unittest.TestCase):
     def test_legacy_keychain_rebuilds_request(self):
         vault = self.keychain_fixture()
         vault.return_value = json.dumps(dict(login_payload="userId=test&password=a%2Bb&queryString=old")).encode()
-        self.assertTrue(nm.check(session=nm.SafariSession())[0])
+        self.assertTrue(nm.check(session=nm.MonitorSession())[0])
         post = nm.parse_qs(self.server.posts[0][2].decode())
         self.assertEqual(post["queryString"], ["wlanuserip=127.0.0.1"])
         self.assertEqual(post["password"], ["a+b"])
@@ -713,21 +757,52 @@ class NetworkTests(unittest.TestCase):
             self.assertEqual(nm.detect(), (nm.AUTH, "wlanuserip=127.0.0.1"))
 
     def test_wake_and_network_interrupt_poll(self):
-        session = nm.SafariSession()
+        session = nm.MonitorSession()
         session.retry_at = 10
-        with nm.subprocess.Popen([nm.sys.executable, "-c",
-                "import os; os.write(1,b'W'); os.read(0,1); os.write(1,b'N')"],
-                stdin=nm.subprocess.PIPE, stdout=nm.subprocess.PIPE) as helper:
-            nm.wait_for_check(helper, 2, session)
+        native, channel = socket.socketpair()
+        with native, channel:
+            session.channel = channel
+            native.settimeout(2)
+            session.signal_native(b"B")
+            self.assertEqual(native.recv(1), b"B")
+            native.sendall(b"W")
+            nm.wait_for_check(channel, 2, session)
             self.assertEqual(session.retry_at, 10)
-            helper.stdin.write(b"x")
-            helper.stdin.flush()
-            nm.wait_for_check(helper, 2, session)
+            native.sendall(b"N")
+            nm.wait_for_check(channel, 2, session)
             self.assertEqual(session.retry_at, 0)
+
+    def test_fast_checks_end_after_recovery_or_timeout(self):
+        session = nm.MonitorSession()
+        with patch.object(nm.time, "monotonic", return_value=10) as clock, \
+             patch.object(nm, "wait_event", side_effect=[b"W", b"", b"", b"N"]) as wait:
+            nm.wait_for_check(None, 20, session)
+            self.assertEqual(session.fast_until, 25)
+            nm.wait_for_check(None, 20, session)
+            self.assertEqual(wait.call_args.args[1], 1)
+            clock.return_value = 26
+            nm.wait_for_check(None, 20, session)
+            self.assertEqual(wait.call_args.args[1], 20)
+            nm.wait_for_check(None, 20, session)
+            with patch.object(nm, "check", return_value=(True, nm.ONLINE)):
+                nm.monitor(session)
+            self.assertEqual(session.fast_until, 0)
+
+    def test_notify_only_after_verified_reconnect(self):
+        session = nm.MonitorSession()
+        with patch.object(session, "signal_native") as send:
+            nm.monitor(session)
+            nm.monitor(session)
+            self.assertEqual([c.args for c in send.call_args_list], [(b"B",), (b"S",)])
+            send.reset_mock()
+            self.server.status = 302
+            self.server.reply = b'{"result":"fail"}'
+            nm.monitor(session)
+            self.assertEqual([c.args for c in send.call_args_list], [(b"B",)])
 
     def test_event_fallback(self):
         with patch.object(nm.time, "sleep") as sleep:
-            nm.wait_for_check(None, 20, nm.SafariSession())
+            nm.wait_for_check(None, 20, nm.MonitorSession())
             sleep.assert_called_once_with(20)
 
     def test_reconnect_from_online(self):
@@ -738,7 +813,7 @@ class NetworkTests(unittest.TestCase):
 
         def submit(cfg, *args, **kwargs):
             with self.assertRaisesRegex(ValueError, "正在配置"):
-                nm.check(session=nm.SafariSession())
+                nm.check(session=nm.MonitorSession())
             result = original(cfg, *args, **kwargs)
             if kwargs.get("logout"):
                 self.server.status = 302

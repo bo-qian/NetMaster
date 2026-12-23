@@ -2,13 +2,22 @@
 #import <AppKit/AppKit.h>
 #include <dlfcn.h>
 
-static int runDaemon(char *action) {
+#include "Daemon.h"
+
+int runDaemon(int eventFD) {
     @autoreleasepool {
         NSBundle *bundle = NSBundle.mainBundle;
-        NSString *root = bundle.bundlePath.stringByDeletingLastPathComponent;
+        BOOL validating = eventFD < 0;
+        NSString *root = validating ? bundle.bundlePath.stringByDeletingLastPathComponent :
+            [NSHomeDirectory() stringByAppendingPathComponent:@".netmaster"];
         NSString *python = [root stringByAppendingPathComponent:@".venv/bin/python3"];
         NSString *script = [root stringByAppendingPathComponent:@"netmaster_daemon.py"];
         NSString *library = [bundle objectForInfoDictionaryKey:@"NetMasterPythonLibrary"];
+        if ([library isEqualToString:@"bundled"]) {
+            NSString *runtime = [bundle.resourcePath stringByAppendingPathComponent:@"runtime"];
+            python = [runtime stringByAppendingPathComponent:@"bin/python3.12"];
+            library = [runtime stringByAppendingPathComponent:@"lib/libpython3.12.dylib"];
+        }
         if (!library.isAbsolutePath) return 3;
         void *handle = dlopen(library.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
         if (!handle) return 4;
@@ -16,25 +25,10 @@ static int runDaemon(char *action) {
         if (!pythonMain) return 5;
         unsetenv("__PYVENV_LAUNCHER__");
         setenv("NETMASTER_DAEMON", "1", 1);
-        char *args[] = {(char *)python.fileSystemRepresentation, "-E", "-s",
-                        (char *)script.fileSystemRepresentation, action, NULL};
-        return pythonMain(5, args);
-    }
-}
-
-int main(int argc, char **argv) {
-    @autoreleasepool {
-        if (argc != 2) return 2;
-        if (!strcmp(argv[1], "validate")) return runDaemon(argv[1]);
-        if (strcmp(argv[1], "run")) return 2;
-        // Keep the AppKit event loop responsive during blocking network checks.
-        [NSApplication sharedApplication];
-        NSThread *worker = [[NSThread alloc] initWithBlock:^{
-            exit(runDaemon("run"));
-        }];
-        worker.stackSize = 8 * 1024 * 1024;
-        [worker start];
-        [NSApp run];
-        return 0;
+        char fd[32];
+        snprintf(fd, sizeof(fd), "%d", eventFD);
+        char *args[] = {(char *)python.fileSystemRepresentation, "-B", "-E", "-s",
+                        (char *)script.fileSystemRepresentation, validating ? "validate" : "run", fd, NULL};
+        return pythonMain(7, args);
     }
 }

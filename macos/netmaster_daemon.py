@@ -3,6 +3,7 @@
 import ast
 from dataclasses import dataclass
 import vault
+import trusted
 import fcntl
 import re
 import socket
@@ -294,7 +295,7 @@ def open_safari():
         raise ValueError("无法打开 Safari，请检查当前 macOS 登录会话") from None
 
 
-class SafariSession:
+class MonitorSession:
     """同一次断线只自动打开一次门户，联网后重置。"""
     opened = False
     retry_at = 0
@@ -306,6 +307,15 @@ class SafariSession:
     started = None
     result = None
     attempted = False
+    fast_until = 0
+    channel = None
+
+    def signal_native(self, command):
+        if self.channel is not None:
+            try:
+                self.channel.sendall(command)
+            except OSError:
+                debug.info("通知服务不可用")
 
     def prompt(self):
         if not self.opened:
@@ -391,7 +401,7 @@ def keychain_data(key):
     env.pop("__PYVENV_LAUNCHER__", None)
     reader = "import sys,vault; sys.stdout.buffer.write(vault.item(sys.stdin.read()))"
     try:
-        result = subprocess.run([ROOT / ".venv/bin/python3", "-E", "-s", "-c", reader],
+        result = subprocess.run([ROOT / "python.sh", "-c", reader],
                                 cwd=ROOT, input=key.encode(), stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, env=env, timeout=15)
     except (OSError, subprocess.TimeoutExpired):
@@ -633,7 +643,7 @@ def check(test=False, session=None):
             state, query = detect() if cfg.get("mode") == "keychain" else (network(), "")
         if session is not None:
             debug.info("检测结果 %s", state)
-            if state in (UNKNOWN, PORTAL_ONLY) and session.outage is None:
+            if state in (UNKNOWN, PORTAL_ONLY) and session.outage is None and not session.fast_until:
                 debug.info("3 秒后复查网络连接和校园网认证状态")
                 time.sleep(3)
                 state, query = detect(link)
@@ -682,10 +692,22 @@ def check(test=False, session=None):
                 return False, "认证未通过，已暂停重试。请核对配置后重启守护"
             if time.monotonic() < session.retry_at:
                 return False, "等待网络恢复，暂不重复认证"
+        # Background and non-interactive checks require explicit trust.
+        # Manual tests and account setup have their own user confirmation.
+        automatic = not test and not local
+        if automatic:
+            active = trusted.current()
+            if not trusted.allowed(active) or active["ip"] != portal_source():
+                return False, "未信任当前网络，已跳过自动认证。请在偏好设置中确认"
         cfg = credentials(cfg, query, secret)
+        if automatic:
+            if active != trusted.current() or not trusted.allowed(active):
+                return False, "网络已改变，已取消自动认证"
+            cfg = dict(cfg, source_ip=active["ip"])
         if local:
             cfg = local_config(query, link)
         if session is not None:
+            session.signal_native(b"B")
             session.started = time.monotonic()
             session.retry_at = session.started + 90
             session.attempted = True
@@ -757,11 +779,14 @@ def monitor(session):
             debug.info("账号操作占用登录锁，本轮跳过")
             return
         ok, message = False, str(error)
+    if ok or session.started is not None or session.declined:
+        session.fast_until = 0
     if session.started is not None:
         elapsed = time.monotonic() - session.started
         success = ok and session.result is True
         count_attempt(success, elapsed)
         if success:
+            session.signal_native(b"S")
             logger.info("自动重连成功，耗时 %.1f 秒", elapsed)
         elif ok:
             logger.info("网络已恢复，校园网返回账号已在线，本次重连验证失败")
@@ -796,23 +821,30 @@ def monitor(session):
         session.event = message
 
 
-def wait_event(helper, interval):
-    if helper is None or helper.poll() is not None:
+def wait_event(channel, interval):
+    if channel is None:
         time.sleep(interval)
         return b""
-    if select.select([helper.stdout], [], [], interval)[0]:
-        events = os.read(helper.stdout.fileno(), 4096)
+    if select.select([channel], [], [], interval)[0]:
+        events = channel.recv(4096)
         if events:
             return events
         logger.warning("事件监听已停止，继续定时检测")
     return b""
 
 
-def wait_for_check(helper, interval, session):
-    events = wait_event(helper, interval)
+def wait_for_check(channel, interval, session):
+    remaining = session.fast_until - time.monotonic()
+    if remaining > 0:
+        interval = min(interval, 1, remaining)
+    else:
+        session.fast_until = 0
+    events = wait_event(channel, interval)
     if b"N" in events and not session.declined:
         session.retry_at = 0
     if events:
+        if not session.declined:
+            session.fast_until = time.monotonic() + 15
         debug.info("收到%s通知，立即复查", "唤醒" if b"W" in events else "网络变化")
 
 
@@ -854,16 +886,15 @@ def main(action):
             debug.info("已核对本机登录配置")
         except ValueError as exc:
             logger.info("%s", exc)
-    session = SafariSession()
-    try:
-        helper = subprocess.Popen([ROOT / "NetMaster Helper.app/Contents/MacOS/NetMaster Helper"], stdout=subprocess.PIPE)
-        if not select.select([helper.stdout], [], [], 3)[0] or helper.stdout.read(1) != b"R":
-            helper.kill()
-            helper.wait()
-            raise OSError
-    except OSError:
-        helper = None
+    session = MonitorSession()
+    channel = None
+    if os.environ.get("NETMASTER_DAEMON") == "1" and len(sys.argv) == 3:
+        channel = socket.socket(fileno=int(sys.argv[2]))
+    else:
         logger.warning("事件监听不可用，继续定时检测")
+    session.channel = channel
+    if channel is not None:
+        (ROOT / ".ready").write_text(str(os.getpid()))
     day = time.localtime().tm_yday
     try:
         while True:
@@ -874,15 +905,14 @@ def main(action):
                 cfg["max_log_days"] = updated["max_log_days"]
             except ValueError:
                 pass
-            wait_for_check(helper, interval, session)
+            wait_for_check(channel, interval, session)
             today = time.localtime().tm_yday
             if today != day:
                 prune_logs(cfg["max_log_days"])
                 day = today
     finally:
-        if helper is not None:
-            helper.terminate()
-            helper.wait()
+        if channel is not None:
+            channel.close()
         logger.info("自动守护已停止")
 
 

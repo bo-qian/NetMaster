@@ -5,6 +5,7 @@ import select
 import re
 import termios
 import tty
+import trusted
 import sys
 import shutil
 import subprocess
@@ -330,6 +331,8 @@ def draw_status():
     row(title, name, C_BOLD + C_CYAN)
     row("网络连接", state, C_GREEN if state == ONLINE else C_YELLOW)
     row("登录方式", profile.storage or "按 [4] 配置登录")
+    if profile.storage == "macOS 钥匙串" and not trusted.allowed(trusted.current()):
+        row("自动认证", "当前网络未信任 · 按 [5] → [6]", C_YELLOW)
     for line in status.stdout.splitlines():
         color = C_GREEN if "运行中" in line or "已启用" in line else C_YELLOW
         if line.startswith("守护"):
@@ -450,6 +453,89 @@ def disabled_actions(profile, status):
     return disabled
 
 
+def manage_trust():
+    from capture_payload import confirm
+    from netmaster_daemon import exclusive
+    while True:
+        page("可信网络")
+        active = trusted.current()
+        try:
+            items = trusted.entries()
+            section("当前网络", "已信任" if trusted.allowed(active) else "未信任")
+            print("  " + fit(trusted.label(active) if active else "请检查网络和定位权限", panel_width()))
+            section("允许自动认证", f"{len(items)} 条")
+            for i, item in enumerate(items, 1):
+                print("  " + fit(f"{i}. {trusted.label(item)}", panel_width()))
+            section("管理")
+            option("1", "信任当前网络", "仅在确认是校园网时添加")
+            option("2", "移除网络", "保留账号及当前连接")
+            choice = back()
+            if choice in ("q", ""):
+                return
+            if choice == "1" and active:
+                if confirm("校园网使用 HTTP。确认这是可信校园网并允许自动登录？"):
+                    with exclusive():
+                        trusted.add(active)
+            elif choice == "2" and items:
+                i = prompt("要移除的编号")
+                if i.isdecimal() and len(i) <= 5 and 1 <= int(i) <= len(items):
+                    with exclusive():
+                        updated = trusted.entries()
+                        updated.remove(items[int(i)-1])
+                        trusted.save(updated)
+            elif choice == "1":
+                prompt("未读到网络名称，请在权限管理中检查定位服务。按 Enter 返回")
+        except (OSError, ValueError):
+            prompt("无法更新可信网络，请检查列表或稍后重试。按 Enter 返回")
+            return
+
+
+def permissions():
+    pages = {"1": "com.apple.Notifications-Settings.extension?id=io.github.bo-qian.NetMaster.daemon",
+             "2": "com.apple.preference.security?Privacy_LocationServices",
+             "3": "com.apple.preference.security?Privacy_Accessibility"}
+    while True:
+        page("权限管理")
+        info = dict(re.findall(r"(\w+)=(\w+)", trusted.query("--access")))
+        profile = profile_status()
+        section("钥匙串", ("可读取" if profile.user else "请检查账号") if profile.storage == "macOS 钥匙串" else "未使用")
+        section("系统设置", "按数字打开对应页面")
+        option("1", "连接通知", {"2": "已允许", "1": "已关闭", "0": "尚未请求"}.get(info.get("notifications"), "待检查"))
+        option("2", "Wi-Fi 名称", "可读取" if info.get("ssid") == "true" else "未读取，有线连接无需定位")
+        option("3", "认证窗口控制", "已有授权，请核对范围" if info.get("accessibility") == "true" else "未授权，仅影响关窗")
+        print("  " + fit("只需允许控制 Captive Network Assistant。", panel_width()))
+        option("r", "重新检测")
+        choice = back()
+        if choice in ("q", ""):
+            return
+        if choice in pages:
+            subprocess.run(["/usr/bin/open", "x-apple.systempreferences:" + pages[choice]])
+            prompt("设置后按 Enter 重新检测")
+
+
+def welcome():
+    marker = ROOT / ".guided"
+    if marker.exists() or not sys.stdin.isatty():
+        return
+    while True:
+        page("首次使用")
+        section("设置校园网自动认证")
+        option("1", "确认网络", "仅信任自己的校园网线路")
+        option("2", "账号管理", "登录验证或先保存到钥匙串")
+        option("3", "权限管理", "通知与自动关窗可选")
+        option("q", "进入主页", "以后可从偏好设置管理可信网络")
+        choice = prompt()
+        if choice in ("q", ""):
+            marker.touch(mode=0o600)
+            return
+        if choice == "1":
+            manage_trust()
+        elif choice == "2":
+            subprocess.run([CTL, "configure", "--panel"])
+        elif choice == "3":
+            permissions()
+
+
 def preferences():
     from capture_payload import save, confirm
     from netmaster_daemon import exclusive
@@ -458,8 +544,7 @@ def preferences():
     try:
         cfg = read_config()
     except ValueError:
-        print("请先按 [4] 完成账号配置")
-        return
+        cfg = {"check_interval":20, "max_log_days":7}
     page("偏好设置")
     section("自动重连")
     option("1", "登录后启动", "已开启" if enabled else "已关闭")
@@ -468,8 +553,14 @@ def preferences():
     section("维护")
     option("4", "重启守护", "仅重启当前会话")
     option("5", "恢复默认设置", "保留所有账号", C_YELLOW)
+    section("网络与权限")
+    option("6", "可信网络", "添加或移除校园网线路")
+    option("7", "权限管理", "通知、定位与窗口控制")
     choice = back()
     if choice in ("q", ""):
+        return "back"
+    if choice in ("6", "7"):
+        (manage_trust if choice == "6" else permissions)()
         return "back"
     if choice == "1":
         subprocess.run([CTL, "disable" if enabled else "enable"])
@@ -599,6 +690,7 @@ def do_logs():
 
 def main():
     os.umask(0o077)
+    welcome()
     while True:
         clear()
         banner()
