@@ -96,6 +96,17 @@ class NetworkTests(unittest.TestCase):
         vault.assert_not_called()
         self.assertFalse(self.server.posts)
 
+    def test_tunnel_pins_portal_to_verified_interface(self):
+        self.keychain_fixture()
+        link = self.link["device"], self.link["ip"]
+        with patch.object(nm, "portal_source", return_value="192.0.2.1"), \
+                patch.object(nm, "interface_link", return_value=link), \
+                patch.object(nm, "detect", side_effect=[(nm.AUTH, "wlanuserip=127.0.0.1&wlanacname=campus"), (nm.ONLINE, "")]), \
+                patch.object(nm, "login", return_value=(True, "ok")) as post:
+            self.assertTrue(nm.check(session=nm.MonitorSession())[0])
+            self.assertEqual(post.call_args.args[1], link)
+            self.assertEqual(post.call_args.args[0]["source_ip"], link[1])
+
     def test_network_changed_during_auth(self):
         self.keychain_fixture()
         with patch.object(trusted, "current", side_effect=[self.link, None]):

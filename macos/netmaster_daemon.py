@@ -485,10 +485,10 @@ def record_auth(ok, message):
         logger.warning("无法更新最近认证状态")
 
 
-def credentials(cfg, query, secret=None):
+def credentials(cfg, query, secret=None, *, link=None):
     if cfg.get("mode") != "keychain":
         return cfg
-    query, source = current_query(query)
+    query, source = current_query(query, link)
     if secret is None:
         secret = read_secret(cfg)
     if "login_payload" in secret:
@@ -526,8 +526,8 @@ def gateway_identity(query):
             and len(v) == 1 and v[0].strip()}
 
 
-def current_query(query):
-    source = portal_source()
+def current_query(query, link=None):
+    source = link[1] if link else portal_source()
     addresses = query_addresses(query)
     if addresses == [source]:
         return query, source
@@ -535,18 +535,18 @@ def current_query(query):
     # The portal root may redirect to a status page, not the login page.
     debug.info("网络检测返回%s，向校园网门户重新获取参数",
                "不同的地址" if addresses else "无明文地址的参数")
-    state, fresh = detect(portal_only=True)
+    state, fresh = detect(link, portal_only=True) if link else detect(portal_only=True)
     if state != AUTH or not fresh:
         if len(addresses) != 1 or not addresses[0] or not gateway_identity(query):
             raise ValueError("缺少可复核的校园网登录参数，未提交登录")
         debug.info("门户首页未提供登录参数，重新检测校园网登录跳转")
         state, fresh = detect(recheck=True)
-        if state != AUTH or not fresh or source != portal_source():
+        if state != AUTH or not fresh or (not link and source != portal_source()):
             raise ValueError("未能在同一线路复核校园网登录跳转，未提交登录")
         if query_addresses(fresh) != addresses or gateway_identity(fresh) != gateway_identity(query):
             raise ValueError("两次校园网登录跳转的地址或网关不一致，未提交登录")
         return fresh, source
-    if source != portal_source():
+    if not link and source != portal_source():
         raise ValueError("获取参数时网络线路发生变化，请重试")
     addresses = query_addresses(fresh)
     # Some portals encode the client address as a long hexadecimal token.
@@ -577,7 +577,8 @@ def login(cfg, link=None, *, logout=False):
     try:
         conn = connection(PORTAL_HOST, 10, link)
         if cfg.get("source_ip") and not logout:
-            conn.connect()
+            if not link:
+                conn.connect()
             if conn.sock.getsockname()[0] != cfg["source_ip"]:
                 return False, "认证期间线路发生变化，未提交登录"
         method = "logout" if logout else "login"
@@ -697,9 +698,18 @@ def check(test=False, session=None):
         automatic = not test and not local
         if automatic:
             active = trusted.current()
-            if not trusted.allowed(active) or active["ip"] != portal_source():
+            if not trusted.allowed(active):
                 return False, "未信任当前网络，已跳过自动认证。请在偏好设置中确认"
-        cfg = credentials(cfg, query, secret)
+            if active["ip"] != portal_source():
+                # A tunnel may handle private destinations. Pin only the campus
+                # portal to the trusted interface, leaving Internet probes alone.
+                link = interface_link(dict(interface=active["device"], router=active["router"],
+                                           subnet=active["ip"] + "/32"))
+                if not link or link != (active["device"], active["ip"]):
+                    return False, "校园网线路已变化，已暂停自动认证"
+                if trusted.current() != active:
+                    return False, "网络已改变，已取消自动认证"
+        cfg = credentials(cfg, query, secret, link=link if automatic else None)
         if automatic:
             if active != trusted.current() or not trusted.allowed(active):
                 return False, "网络已改变，已取消自动认证"
