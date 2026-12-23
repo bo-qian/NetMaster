@@ -1,6 +1,9 @@
 # NetMaster - 忽略实际配置（含密码）和日志
 linux/daemon_config.json
 macos/daemon_config.json
+macos/trusted.json
+macos/.ready
+macos/.guided
 macos/.login.lock
 macos/firefox-profile/
 macos/geckodriver

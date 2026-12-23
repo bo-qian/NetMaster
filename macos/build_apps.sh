@@ -28,7 +28,7 @@ info = dict(CFBundleShortVersionString=version.split("-")[0], CFBundleVersion=ve
             CFBundleName=name, CFBundleDisplayName=name, CFBundleExecutable=name,
             CFBundleIdentifier="io.github.bo-qian.NetMaster.daemon",
             CFBundlePackageType="APPL", CFBundleIconFile="NetMaster.icns", LSUIElement=True)
-info["NSLocationUsageDescription"] = "仅用于在校园网连接通知中显示当前 Wi-Fi 名称。"
+info["NSLocationUsageDescription"] = "读取 Wi-Fi 名称，用于核对可信校园网、显示连接通知和识别认证窗口。"
 info["NSLocationWhenInUseUsageDescription"] = info["NSLocationUsageDescription"]
 if mode == "portable":
     info["NetMasterPythonLibrary"] = "bundled"

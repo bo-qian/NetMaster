@@ -10,6 +10,30 @@
 
 ## 安装与升级
 
+### 发行包安装
+
+[下载 macOS 1.0.0 Beta 1](https://github.com/bo-qian/NetMaster/releases/tag/macos-v1.0.0-beta.1)（目标系统为 macOS 13 及以上）。
+
+1. Apple 芯片选 `NetMaster-macOS-arm64.dmg`，Intel 芯片选 `NetMaster-macOS-x86_64.dmg`。需要手动校验时，把同名 `.sha256` 放在同一目录，再运行 `shasum -a 256 -c 文件名.sha256`。
+2. 打开 DMG，双击 NetMaster，选择「安装并打开」。应用会安装到 `~/Applications`，无需拖拽或管理员权限。发行包内含 Python，用户无需安装编译工具。
+3. 在终端按 **4** 配置账号。首次启用自动认证时，可允许系统通知。切换 Python 版本或应用签名后，钥匙串可能需要重新授权。
+
+发行包使用本地临时签名，未经 Apple 公证。校验值用于核对下载内容，不能证明开发者身份。若系统拦截，请使用源码安装，不要关闭系统安全保护。
+
+### 命令行安装
+
+有正式 macOS 发行包后，可在仓库根目录运行 `bash macos/bootstrap.sh`。也可先下载并查看安装脚本，再执行。脚本默认选择正式版，添加 `--beta` 可安装测试版，按芯片下载镜像，校验 GitHub 提供的 SHA-256、应用签名完整性和版本号后安装。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/bo-qian/NetMaster/main/macos/bootstrap.sh -o netmaster-install.sh
+less netmaster-install.sh
+bash netmaster-install.sh --beta
+```
+
+安装后在新终端使用 `netmaster version` 查看版本、`netmaster update` 检查并安装更新、`netmaster uninstall` 交互卸载。更新会保留账号、日志及守护启停状态。源码版使用 `VERSION` 中的版本号。Beta 版会检查后续测试版和正式版，升级到正式版后仅检查正式版。
+
+### 源码安装
+
 准备 Python 3.9 或更新版本，并安装包含 Swift 编译器的 Xcode 或 Command Line Tools。在仓库根目录运行以下命令，无需 sudo。
 
 ```bash
@@ -22,15 +46,29 @@ cd macos
 
 从旧版升级时，先在仓库根目录执行 `git pull --ff-only`，再按上面的步骤安装。退出旧终端面板后重新运行 `netmaster`，即可看到五项主菜单。
 
-安装时用 Swift 编译 AppKit 登录窗口，不需要第三方浏览器驱动。原有 Safari 配置继续有效，选择 [4] → [1] 并保存后切换为钥匙串自动认证。
+源码安装时用 Swift 编译 AppKit 登录窗口，不需要第三方浏览器驱动。原有 Safari 配置继续有效，选择 [4] → [1] 并保存后切换为钥匙串自动认证。
 
-在“活动监视器”中搜索 `NetMaster`，可同时查看主守护 `NetMaster` 和负责唤醒与网络变化通知的 `NetMaster Helper`。
+在访达中打开 `~/Applications/NetMaster.app` 或运行 `netmaster` 即可进入终端面板。守护运行时，活动监视器中只有一个常驻的 `NetMaster` 进程，负责网络检测、自动认证、唤醒监听和系统通知。
 
-两个后台应用使用仓库的蓝色闪电图标，不占用程序坞。读取凭据时会短暂调用原虚拟环境的 Python，以沿用钥匙串访问权限。终端面板仍通过 `netmaster` 打开。安装需要仓库中的 `assets/branding/netmaster-icon.png` 和提供动态库的 Python 3.9 或更高版本。
+应用使用 `macos/NetMaster.icns`，后台运行不占用程序坞。原生登录窗口仅在需要时启动。发行包使用内置 Python，升级后系统可能再次询问钥匙串访问权限。终端面板仍通过 `netmaster` 打开。源码安装需要提供动态库的 Python 3.9 或更高版本。
+
+升级后若系统询问权限，请为 NetMaster 授权。旧版辅助应用的授权不会自动转移。在支持按应用授权的系统上，只需允许控制 Captive Network Assistant。
+
+## 首次使用与可信网络
+
+首次使用时，按 **[1] 确认网络** 添加当前校园网，再按 **[2]** 管理账号。按 **[3]** 检查权限，按 **[q]** 返回主页。升级用户也需要确认可信网络。
+
+在 **[5] 偏好设置 → [6] 可信网络** 可添加或移除线路。切换网络、网关变化或无法读取 Wi-Fi 名称时，守护会暂停在未识别线路上自动登录。请先核实网络，再检查 **[5] → [7] 权限管理** 中的定位权限。通知和自动关窗可选。
 
 ## 唤醒与换网
 
 用户登录 macOS 并运行守护后，系统唤醒、屏幕唤醒和 IPv4 网络变化会触发联网复查。锁屏期间仍可接收通知。若正在检测，当前一轮结束后再复查。事件监听不可用时继续定时检测。关机后的首次登录前不运行。
+
+唤醒或换网后，守护会在接下来的 15 秒内加快复查，每轮检测结束后最多等待 1 秒。确认联网或开始认证后恢复正常节奏。快速复查不会跳过认证检查，也不会在密码被拒后反复提交。
+
+自动重连成功并确认网络恢复后，NetMaster 会发送「校园网已连接」通知。请在「系统设置 → 通知」允许其发送通知。Wi-Fi 名称需要定位权限，无法读取时显示网络服务名和接口名。有线连接显示以太网服务名。
+
+如需处理仍未消失的系统登录窗口，可在「系统设置 → 隐私与安全性 → 辅助功能」授权 NetMaster。仅当 Wi-Fi 线路保持一致、自动认证成功且系统认证助手中唯一窗口的网页地址匹配学校门户时，程序才尝试关闭该窗口。无法核实地址时保留窗口。不会关闭普通浏览器或禁用系统的公共 Wi-Fi 登录功能。
 
 钥匙串模式每次从门户获取本次参数，核对明文地址与访问门户的实际 IPv4 源地址。首次检测缺少明文地址或地址不符时，直接向校园网门户重新获取参数。如果门户首页没有提供登录参数，程序会再次检测校园网登录跳转。仅在两次跳转指向指定门户、返回相同的客户端地址与网关标识且本机线路稳定时，使用第二次跳转的参数。未通过复核时不提交密码。旧凭据中的历史请求不会直接重放。新保存的凭据只包含账号和密码。若钥匙串处于锁定状态，需要解锁后再试。
 
@@ -124,9 +162,6 @@ cd macos
 ├── netmaster                  # 终端入口
 ├── netmaster_tui.py           # 控制面板
 ├── netmaster_daemon.py        # 网络检测、认证与日志
-├── NetMaster.app              # 主守护，运行 Python 检测逻辑
-├── NetMaster Helper.app       # 唤醒和网络变化监听
-├── NetMasterLogin             # AppKit 原生登录窗口
 ├── capture_payload.py         # 登录配置与验证
 ├── vault.py                   # macOS 钥匙串存取
 ├── daemon_config.example.json # 配置示例
@@ -134,7 +169,7 @@ cd macos
 ├── netmaster.plist            # LaunchAgent 模板
 ├── ctl.sh                     # 启停与管理
 ├── uninstall.sh
-├── .venv/                     # 私有 Python 环境
+├── .venv/                     # 源码安装的 Python 环境
 └── logs/
     ├── netmaster.log          # 运行记录
     ├── debug.log              # 调试日志
@@ -145,7 +180,22 @@ cd macos
 
 ## 卸载
 
-执行 `~/.netmaster/uninstall.sh`。输入 `yes` 移除程序和启动项并保留个人数据，输入 `purge` 同时删除所有已保存账号的钥匙串项目、登录配置、旧版独立浏览器资料和程序日志，其他输入取消。
+执行 `~/.netmaster/uninstall.sh`。卸载会移除用户应用程序目录中的 NetMaster.app。输入 `yes` 移除程序和启动项并保留个人数据，输入 `purge` 同时删除所有已保存账号的钥匙串项目、登录配置、旧版独立浏览器资料和程序日志，其他输入取消。
+
+## 构建发行包
+
+在 macOS 源码目录执行以下命令。示例版本号仅用于本地测试，输出目录不能已有同名 DMG。
+
+```bash
+out=$(mktemp -d)
+./package.sh 0.0.1 "$out"
+./test_package.sh "$out"/NetMaster-*.dmg
+./test_bootstrap.sh "$out"/NetMaster-*.dmg 0.0.1
+```
+
+构建脚本下载指定版本的 [python-build-standalone](https://github.com/astral-sh/python-build-standalone)，校验固定摘要，并将运行时及许可文件放入应用。首次构建需要联网。镜像测试使用临时主目录和模拟的 launchctl，更新测试使用本地发行记录。
+
+GitHub Actions 的 macOS packages 工作流可手动构建双架构测试包。推送 `macos-vX.Y.Z` 标签会构建并创建发布草稿。核对两个安装包、校验文件和变更说明后再公开。草稿中的 `netmaster.rb` 用于独立的 Homebrew Tap，需要在 Tap 里单独发布并验证。
 
 ## 离线测试
 

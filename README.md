@@ -78,13 +78,15 @@ cd NetMaster/linux
 
 macOS 版在终端中显示校园网账号、网络连接、守护状态和最近三条实时日志。首次配置可以直接保存账号，无需断开当前连接。启用守护后，合盖再打开或切换网络时会重新检测连接，按当前线路获取校园网认证参数。关闭终端面板后，守护仍会运行。
 
-在“活动监视器”中搜索 `NetMaster`，可看到带有蓝色闪电图标的两个进程。主进程 `NetMaster` 负责检测和重连，`NetMaster Helper` 负责监听唤醒及网络变化。
+在访达中打开 `~/Applications/NetMaster.app` 或运行 `netmaster` 即可进入终端面板。守护运行时，活动监视器中只有一个常驻的 `NetMaster` 进程，负责网络检测、自动认证、唤醒监听和系统通知。
 
 ### 安装
 
-准备 Python 3.9 或更高版本，以及包含 Swift 编译器的 Xcode 或 Command Line Tools。尚未安装命令行工具时，可先运行 `xcode-select --install`，等待安装完成。
+[下载 macOS 1.0.0 Beta 1](https://github.com/bo-qian/NetMaster/releases/tag/macos-v1.0.0-beta.1)（目标系统为 macOS 13 及以上）。Apple 芯片选 arm64，Intel 芯片选 x86_64。打开镜像后双击 NetMaster，选择「安装并打开」。发行包内置 Python，使用临时签名，未经 Apple 公证。若暂无发行包或系统拦截，请使用下面的源码安装方式。详见 [macOS 安装与更新](macos/README.md#安装与升级)。
 
-打开终端，依次运行以下命令。程序安装到当前用户的 `~/.netmaster` 目录，无需 `sudo`。
+源码安装请准备 Python 3.9 或更高版本，以及包含 Swift 编译器的 Xcode 或 Command Line Tools。尚未安装命令行工具时，可先运行 `xcode-select --install`，等待安装完成。
+
+打开终端，依次运行以下命令。应用安装到 `~/Applications`，配置与日志保存在 `~/.netmaster`，无需 `sudo`。
 
 ```bash
 git clone https://github.com/bo-qian/NetMaster.git
@@ -96,6 +98,10 @@ cd NetMaster/macos
 已经下载源码的用户可直接进入仓库的 `macos` 目录，从 `./install.sh` 开始执行。安装后，新开的 zsh 或 bash 终端可直接运行 `netmaster`。
 
 ### 配置自动重连
+
+首次使用时，按 **[1] 确认网络** 添加当前校园网，再按 **[2]** 管理账号。按 **[3]** 检查权限，按 **[q]** 返回主页。升级用户也需要确认可信网络。
+
+在 **[5] 偏好设置 → [6] 可信网络** 可添加或移除线路。切换网络、网关变化或无法读取 Wi-Fi 名称时，守护会暂停在未识别线路上自动登录。请先核实网络，再检查 **[5] → [7] 权限管理** 中的定位权限。通知和自动关窗可选。
 
 **请在可信的校园网内操作。** 学校认证门户使用 HTTP，钥匙串只保护本机存储的凭据。重新配置和重连测试都可能短暂断网，请先结束重要传输。
 
