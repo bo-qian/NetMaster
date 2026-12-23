@@ -87,6 +87,17 @@ class NetworkTests(unittest.TestCase):
         self.cfg = {"login_payload": "userId=testuser&password=fake%2B", "headers": {"User-Agent": "Fixture"}}
         setup.save(self.cfg)
 
+    def test_interactive_launch_starts_on_dashboard(self):
+        for state in ("未配置", "已配置"):
+            with self.subTest(state=state), patch.object(tui.sys.stdin, "isatty", return_value=True), \
+                    patch.object(tui, "clear"), patch.object(tui, "banner") as banner, \
+                    patch.object(tui, "draw_status", return_value=(nm.Profile(state), "")), \
+                    patch.object(tui, "read_action", return_value="q"), \
+                    patch.object(tui, "prompt", side_effect=AssertionError("unexpected prompt")), \
+                    patch("builtins.print"):
+                tui.main()
+                banner.assert_called_once_with()
+
     def test_unknown_network_never_reads_credentials(self):
         vault = self.keychain_fixture()
         for link in (None, dict(self.link, name="Guest"), dict(self.link, router="127.0.0.3"),

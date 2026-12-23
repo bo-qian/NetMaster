@@ -82,7 +82,7 @@ macOS 版在终端中显示校园网账号、网络连接、守护状态和最�
 
 ### Homebrew 安装（推荐）
 
-已安装 Homebrew 的用户可通过 [Bo Qian 的 Tap](https://github.com/bo-qian/homebrew-tap) 安装当前测试版。Homebrew 会选择对应架构并校验安装包。应用使用临时签名，未经 Apple 公证。
+已安装 Homebrew 的用户可通过 [Bo Qian 的 Tap](https://github.com/bo-qian/homebrew-tap) 安装当前测试版。新版配方会校验对应标签的源码包，再在本机编译并进行本地签名。需要 Python 3.9 或更高版本，以及带 Swift 的 Xcode 或命令行工具（可运行 `xcode-select --install`）。首次编译可能需要几分钟。
 
 ```bash
 brew install --cask bo-qian/tap/netmaster
@@ -92,7 +92,7 @@ brew install --cask bo-qian/tap/netmaster
 
 ### DMG 安装
 
-[下载 macOS 1.0.0 Beta 1](https://github.com/bo-qian/NetMaster/releases/tag/macos-v1.0.0-beta.1)（目标系统为 macOS 13 及以上）。Apple 芯片选 arm64，Intel 芯片选 x86_64。打开镜像后双击 NetMaster，选择「安装并打开」。发行包内置 Python，使用临时签名，未经 Apple 公证。若系统拦截，请使用下面的源码安装方式。详见 [macOS 安装与更新](macos/README.md#安装与升级)。
+[下载 macOS 1.0.0 Beta 2](https://github.com/bo-qian/NetMaster/releases/tag/macos-v1.0.0-beta.2)（目标系统为 macOS 13 及以上）。Apple 芯片选 arm64，Intel 芯片选 x86_64。打开镜像后双击 NetMaster，选择「安装并打开」。发行包内置 Python，使用临时签名，未经 Apple 公证。若系统拦截，请使用下面的源码安装方式。详见 [macOS 安装与更新](macos/README.md#安装与升级)。
 
 ### 源码安装
 
@@ -111,9 +111,9 @@ cd NetMaster/macos
 
 ### 配置自动重连
 
-首次使用时，按 **[1] 确认网络** 添加当前校园网，再按 **[2]** 管理账号。按 **[3]** 检查权限，按 **[q]** 返回主页。升级用户也需要确认可信网络。
+启动后直接进入主页。按 **[4] 账号管理** 添加或切换账号。在 **[5] 偏好设置 → [7] 权限管理** 中检查通知、定位和认证窗口控制。
 
-在 **[5] 偏好设置 → [6] 可信网络** 可添加或移除线路。切换网络、网关变化或无法读取 Wi-Fi 名称时，守护会暂停在未识别线路上自动登录。请先核实网络，再检查 **[5] → [7] 权限管理** 中的定位权限。通知和自动关窗可选。
+在 **[5] 偏好设置 → [6] 可信网络** 中确认当前校园网，守护才会使用钥匙串自动认证。切换网络、网关变化或无法读取 Wi-Fi 名称时，守护会暂停在未识别线路上自动登录。请先核实网络，再检查 **[5] → [7] 权限管理** 中的定位权限。通知和自动关窗可选。
 
 **请在可信的校园网内操作。** 学校认证门户使用 HTTP，钥匙串只保护本机存储的凭据。重新配置和重连测试都可能短暂断网，请先结束重要传输。
 

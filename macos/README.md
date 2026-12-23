@@ -12,7 +12,7 @@
 
 ### Homebrew 安装（推荐）
 
-已安装 Homebrew 的用户可通过 [Bo Qian 的 Tap](https://github.com/bo-qian/homebrew-tap) 安装当前测试版。Homebrew 会选择对应架构并校验安装包。应用使用临时签名，未经 Apple 公证。
+已安装 Homebrew 的用户可通过 [Bo Qian 的 Tap](https://github.com/bo-qian/homebrew-tap) 安装当前测试版。新版配方会校验对应标签的源码包，再在本机编译并进行本地签名。需要 Python 3.9 或更高版本，以及带 Swift 的 Xcode 或命令行工具（可运行 `xcode-select --install`）。首次编译可能需要几分钟。
 
 ```bash
 brew install --cask bo-qian/tap/netmaster
@@ -24,7 +24,7 @@ brew install --cask bo-qian/tap/netmaster
 
 ### 发行包安装
 
-[下载 macOS 1.0.0 Beta 1](https://github.com/bo-qian/NetMaster/releases/tag/macos-v1.0.0-beta.1)（目标系统为 macOS 13 及以上）。
+[下载 macOS 1.0.0 Beta 2](https://github.com/bo-qian/NetMaster/releases/tag/macos-v1.0.0-beta.2)（目标系统为 macOS 13 及以上）。
 
 1. Apple 芯片选 `NetMaster-macOS-arm64.dmg`，Intel 芯片选 `NetMaster-macOS-x86_64.dmg`。如需手动校验，在下载目录运行 `shasum -a 256 NetMaster-macOS-*.dmg`，与 GitHub 上对应文件的 SHA-256 比对。
 2. 打开 DMG，双击 NetMaster，选择「安装并打开」。应用会安装到 `~/Applications`，无需拖拽或管理员权限。发行包内含 Python，用户无需安装编译工具。
@@ -66,11 +66,17 @@ cd macos
 
 升级后若系统询问权限，请为 NetMaster 授权。旧版辅助应用的授权不会自动转移。在支持按应用授权的系统上，只需允许控制 Captive Network Assistant。
 
+## 为什么钥匙串会显示 Python？
+
+NetMaster 通过 Python 调用 macOS 钥匙串。没有保存过账号时，单纯安装不会读取校园网密码。保存账号时会写入并回读验证，主页显示账号和后台自动认证也会读取对应条目。迁移安装方式、更换 Python 或钥匙串锁定时，系统可能要求再次授权。
+
+请核对请求的项目为 `io.github.bo-qian.NetMaster.profile`，并确认是自己刚触发的操作。不确定时请拒绝。若系统要求解锁登录钥匙串，通常使用 Mac 登录密码。选择「始终允许」可能让使用同一 Python 解释器的其他脚本也能读取该条目。
+
 ## 首次使用与可信网络
 
-首次使用时，按 **[1] 确认网络** 添加当前校园网，再按 **[2]** 管理账号。按 **[3]** 检查权限，按 **[q]** 返回主页。升级用户也需要确认可信网络。
+启动后直接进入主页。按 **[4] 账号管理** 添加或切换账号。在 **[5] 偏好设置 → [7] 权限管理** 中检查通知、定位和认证窗口控制。
 
-在 **[5] 偏好设置 → [6] 可信网络** 可添加或移除线路。切换网络、网关变化或无法读取 Wi-Fi 名称时，守护会暂停在未识别线路上自动登录。请先核实网络，再检查 **[5] → [7] 权限管理** 中的定位权限。通知和自动关窗可选。
+在 **[5] 偏好设置 → [6] 可信网络** 中确认当前校园网，守护才会使用钥匙串自动认证。切换网络、网关变化或无法读取 Wi-Fi 名称时，守护会暂停在未识别线路上自动登录。请先核实网络，再检查 **[5] → [7] 权限管理** 中的定位权限。通知和自动关窗可选。
 
 ## 唤醒与换网
 
@@ -207,7 +213,7 @@ out=$(mktemp -d)
 
 构建脚本下载指定版本的 [python-build-standalone](https://github.com/astral-sh/python-build-standalone)，校验固定摘要，并将运行时及许可文件放入应用。首次构建需要联网。镜像测试使用临时主目录和模拟的 launchctl，更新测试使用本地发行记录。
 
-GitHub Actions 的 macOS packages 工作流可手动构建双架构测试包。推送 `macos-vX.Y.Z` 标签会构建并创建发布草稿。工作流内部校验 SHA-256，草稿只附带两个 DMG。核对文件和变更说明后再公开。Tap 每小时检查公开版本，双架构安装测试通过后自动更新配方。也可在 Tap 的 Actions 中手动运行 Sync NetMaster。
+GitHub Actions 的 macOS packages 工作流可手动构建双架构测试包。推送 `macos-vX.Y.Z` 标签会构建并创建发布草稿。工作流内部校验 SHA-256，草稿只附带两个 DMG。核对文件和变更说明后再公开。Tap 每小时检查公开版本，双架构安装测试通过后自动更新配方。也可在 Tap 的 Actions 中手动运行 Sync NetMaster。发布前请确保 `macos/VERSION` 与标签一致。Tap 使用 GitHub 标签源码包的 SHA-256，不使用 DMG 作为编译输入。
 
 ## 离线测试
 

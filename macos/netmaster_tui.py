@@ -513,29 +513,6 @@ def permissions():
             prompt("设置后按 Enter 重新检测")
 
 
-def welcome():
-    marker = ROOT / ".guided"
-    if marker.exists() or not sys.stdin.isatty():
-        return
-    while True:
-        page("首次使用")
-        section("设置校园网自动认证")
-        option("1", "确认网络", "仅信任自己的校园网线路")
-        option("2", "账号管理", "登录验证或先保存到钥匙串")
-        option("3", "权限管理", "通知与自动关窗可选")
-        option("q", "进入主页", "以后可从偏好设置管理可信网络")
-        choice = prompt()
-        if choice in ("q", ""):
-            marker.touch(mode=0o600)
-            return
-        if choice == "1":
-            manage_trust()
-        elif choice == "2":
-            subprocess.run([CTL, "configure", "--panel"])
-        elif choice == "3":
-            permissions()
-
-
 def preferences():
     from capture_payload import save, confirm
     from netmaster_daemon import exclusive
@@ -690,7 +667,6 @@ def do_logs():
 
 def main():
     os.umask(0o077)
-    welcome()
     while True:
         clear()
         banner()
