@@ -53,11 +53,9 @@ jobs:
           set -euo pipefail
           cd packages
           sha256sum -c NetMaster-macOS-{arm64,x86_64}.dmg.sha256
-          bash ../macos/generate_cask.sh "${GITHUB_REF_NAME#macos-v}" > netmaster.rb
-          ruby -c netmaster.rb
           flags=()
           if [[ "$GITHUB_REF_NAME" == *-beta.* ]]; then flags+=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" --draft "${flags[@]}" --verify-tag --latest=false \
             --title "NetMaster macOS ${GITHUB_REF_NAME#macos-v}" \
             --notes "Ad hoc signed, not notarized. Choose arm64 for Apple silicon or x86_64 for Intel." \
-            *.dmg *.sha256 netmaster.rb
+            NetMaster-macOS-{arm64,x86_64}.dmg

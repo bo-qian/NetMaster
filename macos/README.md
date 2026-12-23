@@ -10,11 +10,23 @@
 
 ## 安装与升级
 
+### Homebrew 安装（推荐）
+
+已安装 Homebrew 的用户可通过 [Bo Qian 的 Tap](https://github.com/bo-qian/homebrew-tap) 安装当前测试版。Homebrew 会选择对应架构并校验安装包。应用使用临时签名，未经 Apple 公证。
+
+```bash
+brew install --cask bo-qian/tap/netmaster
+```
+
+新开终端运行 `netmaster`。通过 Homebrew 安装后，请用 Homebrew 管理升级和卸载，避免与应用内更新混用。
+
+更新时执行 `brew update` 和 `brew upgrade --cask bo-qian/tap/netmaster`。卸载请执行 `brew uninstall --cask bo-qian/tap/netmaster`，默认保留账号、配置和日志。
+
 ### 发行包安装
 
 [下载 macOS 1.0.0 Beta 1](https://github.com/bo-qian/NetMaster/releases/tag/macos-v1.0.0-beta.1)（目标系统为 macOS 13 及以上）。
 
-1. Apple 芯片选 `NetMaster-macOS-arm64.dmg`，Intel 芯片选 `NetMaster-macOS-x86_64.dmg`。需要手动校验时，把同名 `.sha256` 放在同一目录，再运行 `shasum -a 256 -c 文件名.sha256`。
+1. Apple 芯片选 `NetMaster-macOS-arm64.dmg`，Intel 芯片选 `NetMaster-macOS-x86_64.dmg`。如需手动校验，在下载目录运行 `shasum -a 256 NetMaster-macOS-*.dmg`，与 GitHub 上对应文件的 SHA-256 比对。
 2. 打开 DMG，双击 NetMaster，选择「安装并打开」。应用会安装到 `~/Applications`，无需拖拽或管理员权限。发行包内含 Python，用户无需安装编译工具。
 3. 在终端按 **4** 配置账号。首次启用自动认证时，可允许系统通知。切换 Python 版本或应用签名后，钥匙串可能需要重新授权。
 
@@ -195,7 +207,7 @@ out=$(mktemp -d)
 
 构建脚本下载指定版本的 [python-build-standalone](https://github.com/astral-sh/python-build-standalone)，校验固定摘要，并将运行时及许可文件放入应用。首次构建需要联网。镜像测试使用临时主目录和模拟的 launchctl，更新测试使用本地发行记录。
 
-GitHub Actions 的 macOS packages 工作流可手动构建双架构测试包。推送 `macos-vX.Y.Z` 标签会构建并创建发布草稿。核对两个安装包、校验文件和变更说明后再公开。草稿中的 `netmaster.rb` 用于独立的 Homebrew Tap，需要在 Tap 里单独发布并验证。
+GitHub Actions 的 macOS packages 工作流可手动构建双架构测试包。推送 `macos-vX.Y.Z` 标签会构建并创建发布草稿。工作流内部校验 SHA-256，草稿只附带两个 DMG。核对文件和变更说明后再公开。Tap 每小时检查公开版本，双架构安装测试通过后自动更新配方。也可在 Tap 的 Actions 中手动运行 Sync NetMaster。
 
 ## 离线测试
 

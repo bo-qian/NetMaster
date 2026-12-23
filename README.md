@@ -80,11 +80,23 @@ macOS 版在终端中显示校园网账号、网络连接、守护状态和最�
 
 在访达中打开 `~/Applications/NetMaster.app` 或运行 `netmaster` 即可进入终端面板。守护运行时，活动监视器中只有一个常驻的 `NetMaster` 进程，负责网络检测、自动认证、唤醒监听和系统通知。
 
-### 安装
+### Homebrew 安装（推荐）
 
-[下载 macOS 1.0.0 Beta 1](https://github.com/bo-qian/NetMaster/releases/tag/macos-v1.0.0-beta.1)（目标系统为 macOS 13 及以上）。Apple 芯片选 arm64，Intel 芯片选 x86_64。打开镜像后双击 NetMaster，选择「安装并打开」。发行包内置 Python，使用临时签名，未经 Apple 公证。若暂无发行包或系统拦截，请使用下面的源码安装方式。详见 [macOS 安装与更新](macos/README.md#安装与升级)。
+已安装 Homebrew 的用户可通过 [Bo Qian 的 Tap](https://github.com/bo-qian/homebrew-tap) 安装当前测试版。Homebrew 会选择对应架构并校验安装包。应用使用临时签名，未经 Apple 公证。
 
-源码安装请准备 Python 3.9 或更高版本，以及包含 Swift 编译器的 Xcode 或 Command Line Tools。尚未安装命令行工具时，可先运行 `xcode-select --install`，等待安装完成。
+```bash
+brew install --cask bo-qian/tap/netmaster
+```
+
+新开终端运行 `netmaster`。通过 Homebrew 安装后，请用 Homebrew 管理升级和卸载，避免与应用内更新混用。
+
+### DMG 安装
+
+[下载 macOS 1.0.0 Beta 1](https://github.com/bo-qian/NetMaster/releases/tag/macos-v1.0.0-beta.1)（目标系统为 macOS 13 及以上）。Apple 芯片选 arm64，Intel 芯片选 x86_64。打开镜像后双击 NetMaster，选择「安装并打开」。发行包内置 Python，使用临时签名，未经 Apple 公证。若系统拦截，请使用下面的源码安装方式。详见 [macOS 安装与更新](macos/README.md#安装与升级)。
+
+### 源码安装
+
+请准备 Python 3.9 或更高版本，以及包含 Swift 编译器的 Xcode 或 Command Line Tools。尚未安装命令行工具时，可先运行 `xcode-select --install`，等待安装完成。
 
 打开终端，依次运行以下命令。应用安装到 `~/Applications`，配置与日志保存在 `~/.netmaster`，无需 `sudo`。
 
