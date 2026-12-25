@@ -92,7 +92,7 @@ brew install --cask bo-qian/tap/netmaster
 
 ### DMG 安装
 
-[下载 macOS 1.0.0 Beta 2](https://github.com/bo-qian/NetMaster/releases/tag/macos-v1.0.0-beta.2)（目标系统为 macOS 13 及以上）。Apple 芯片选 arm64，Intel 芯片选 x86_64。打开镜像后双击 NetMaster，选择「安装并打开」。发行包内置 Python，使用临时签名，未经 Apple 公证。若系统拦截，请使用下面的源码安装方式。详见 [macOS 安装与更新](macos/README.md#安装与升级)。
+[下载 macOS 1.0.0 Beta 3](https://github.com/bo-qian/NetMaster/releases/tag/macos-v1.0.0-beta.3)（目标系统为 macOS 13 及以上）。Apple 芯片选 arm64，Intel 芯片选 x86_64。打开镜像后双击 NetMaster，选择「安装并打开」。发行包内置 Python，使用临时签名，未经 Apple 公证。若系统拦截，请使用下面的源码安装方式。详见 [macOS 安装与更新](macos/README.md#安装与升级)。
 
 ### 源码安装
 
@@ -115,7 +115,7 @@ cd NetMaster/macos
 
 在 **[5] 偏好设置 → [6] 可信网络** 中确认当前校园网，守护才会使用钥匙串自动认证。切换网络、网关变化或无法读取 Wi-Fi 名称时，守护会暂停在未识别线路上自动登录。请先核实网络，再检查 **[5] → [7] 权限管理** 中的定位权限。通知和自动关窗可选。
 
-**macOS Beta 3（源码版）** 改进了开盖和换网后的自动重连。授权辅助功能后，NetMaster 可在可信校园网上提前关闭已核实的系统认证窗口，再重新检测并登录。[查看触发条件](macos/README.md#唤醒与换网)
+**macOS Beta 3** 改进了开盖和换网后的自动重连。授权辅助功能后，NetMaster 可在可信校园网上提前关闭已核实的系统认证窗口，再重新检测并登录。[查看触发条件](macos/README.md#唤醒与换网)
 
 **请在可信的校园网内操作。** 学校认证门户使用 HTTP，钥匙串只保护本机存储的凭据。重新配置和重连测试都可能短暂断网，请先结束重要传输。
 

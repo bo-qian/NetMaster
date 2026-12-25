@@ -24,7 +24,7 @@ brew install --cask bo-qian/tap/netmaster
 
 ### 发行包安装
 
-[下载 macOS 1.0.0 Beta 2](https://github.com/bo-qian/NetMaster/releases/tag/macos-v1.0.0-beta.2)（目标系统为 macOS 13 及以上）。
+[下载 macOS 1.0.0 Beta 3](https://github.com/bo-qian/NetMaster/releases/tag/macos-v1.0.0-beta.3)（目标系统为 macOS 13 及以上）。
 
 1. Apple 芯片选 `NetMaster-macOS-arm64.dmg`，Intel 芯片选 `NetMaster-macOS-x86_64.dmg`。如需手动校验，在下载目录运行 `shasum -a 256 NetMaster-macOS-*.dmg`，与 GitHub 上对应文件的 SHA-256 比对。
 2. 打开 DMG，双击 NetMaster，选择「安装并打开」。应用会安装到 `~/Applications`，无需拖拽或管理员权限。发行包内含 Python，用户无需安装编译工具。
@@ -80,7 +80,7 @@ NetMaster 通过 Python 调用 macOS 钥匙串。没有保存过账号时，单�
 
 ## 唤醒与换网
 
-以下并行探测与提前关窗功能从 1.0.0 Beta 3 源码版开始提供。
+以下并行探测与提前关窗功能从 1.0.0 Beta 3 开始提供。
 
 用户登录 macOS 并运行守护后，系统唤醒、屏幕唤醒和 IPv4 网络变化会触发联网复查。锁屏期间仍可接收通知。钥匙串模式下，新事件可以中断常规探测的等待，旧请求的迟到结果会被丢弃。事件监听不可用时继续定时检测。关机后的首次登录前不运行。
 
