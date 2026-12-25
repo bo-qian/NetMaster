@@ -87,6 +87,8 @@ final class NetMaster: NSObject, NSApplicationDelegate {
         if action == "validate" { exit(runDaemon(-1)) }
         let app = NSApplication.shared
         if action == "--link" { reportLink(); return }
+        if action == "--campus-link" { reportLink(campusCandidate()); return }
+        if action == "--dismiss-campus" { dismissCampus(); return }
         if action == "--access" { reportAccess(); return }
         guard action == "run" else { openPanel(); return }
         let delegate = NetMaster()

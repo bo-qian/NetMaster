@@ -17,9 +17,9 @@ def query(action):
         return ""
 
 
-def current():
+def current(action="--link"):
     try:
-        data = json.loads(query("--link"))
+        data = json.loads(query(action))
         if isinstance(data, dict) and all(isinstance(data.get(k), str) and data[k].isprintable()
                                           and data[k].strip() for k in ("kind", "name", "device", "router", "ip")):
             return data
@@ -67,3 +67,13 @@ def add(link):
     items = entries()
     if identity(link) not in items:
         save(items + [identity(link)])
+
+
+def dismiss_campus(link):
+    if not allowed(link) or link["kind"] != "Wi-Fi":
+        return False
+    try:
+        return subprocess.check_output([APP, "--dismiss-campus"], input=json.dumps(link),
+                                       text=True, timeout=2, stderr=subprocess.DEVNULL).strip() == "closed"
+    except (OSError, subprocess.SubprocessError):
+        return False

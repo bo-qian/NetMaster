@@ -112,7 +112,8 @@ class NetworkTests(unittest.TestCase):
         link = self.link["device"], self.link["ip"]
         with patch.object(nm, "portal_source", return_value="192.0.2.1"), \
                 patch.object(nm, "interface_link", return_value=link), \
-                patch.object(nm, "detect", side_effect=[(nm.AUTH, "wlanuserip=127.0.0.1&wlanacname=campus"), (nm.ONLINE, "")]), \
+                patch.object(nm, "detect", return_value=(nm.AUTH, "wlanuserip=127.0.0.1&wlanacname=campus")), \
+                patch.object(nm.ProbeGroup, "detect", return_value=(nm.ONLINE, "")), \
                 patch.object(nm, "login", return_value=(True, "ok")) as post:
             self.assertTrue(nm.check(session=nm.MonitorSession())[0])
             self.assertEqual(post.call_args.args[1], link)
@@ -715,6 +716,48 @@ class NetworkTests(unittest.TestCase):
         self.addCleanup(change.stop)
         return change.start()
 
+    def test_window_parameter_alone_cannot_authorize_encoded_address(self):
+        q = "wlanuserip=" + "a"*64 + "&wlanacname=campus"
+        probes = nm.ProbeGroup()
+        with patch.object(probes, "run", return_value=((nm.UNKNOWN, ""), (nm.PORTAL_ONLY, ""))):
+            with self.assertRaises(ValueError):
+                nm.current_query(q, ("en0", "127.0.0.1"), probes)
+            self.assertEqual(nm.current_query("wlanuserip=127.0.0.1", ("en0", "127.0.0.1"), probes)[1], "127.0.0.1")
+
+    def test_captive_close_once_then_probe_again(self):
+        self.keychain_fixture()
+        session = nm.MonitorSession()
+        session.channel = object()
+        session.fast_until = nm.time.monotonic() + 15
+        with patch.object(trusted, "dismiss_campus", return_value=True) as close, patch.object(
+                session.probes, "detect", side_effect=[(nm.PORTAL_ONLY, ""), (nm.PORTAL_ONLY, ""), (nm.ONLINE, "")]):
+            self.assertFalse(nm.check(session=session)[0])
+            self.assertTrue(session.dismissed)
+            self.assertFalse(nm.check(session=session)[0])
+            self.assertTrue(nm.check(session=session)[0])
+            self.assertFalse(session.dismissed)
+            close.assert_called_once_with(self.link)
+            self.assertFalse(self.server.posts)
+
+    def test_captive_manual_login_preserved(self):
+        vault = self.keychain_fixture()
+        with patch.object(trusted, "dismiss_campus") as close:
+            for link in [None, dict(self.link, name="Guest"), dict(self.link, router="127.0.0.3"),
+                         dict(self.link, kind="以太网"), dict(self.link, device="en1")]:
+                session = nm.MonitorSession()
+                session.channel = object()
+                session.fast_until = nm.time.monotonic() + 15
+                with patch.object(trusted, "current", return_value=link):
+                    self.assertFalse(session.try_dismiss())
+            vault.assert_not_called()
+            for flag in ["declined", "attempted", "dismissed"]:
+                setattr(session, flag, True)
+                self.assertFalse(session.try_dismiss())
+                setattr(session, flag, False)
+            vault.side_effect = ValueError("locked")
+            self.assertFalse(session.try_dismiss())
+            close.assert_not_called()
+
     def test_missing_or_foreign_query_never_posts(self):
         vault = self.keychain_fixture()
         for query in ("", "wlanuserip=192.0.2.5", "wlanuserip=127.0.0.1&wlanuserip=1"):
@@ -794,6 +837,136 @@ class NetworkTests(unittest.TestCase):
             nm.wait_for_check(channel, 2, session)
             self.assertEqual(session.retry_at, 0)
 
+    def test_portal_runs_while_dns_is_blocked_and_late_result_is_discarded(self):
+        probes = nm.ProbeGroup()
+        release, portal_seen = threading.Event(), threading.Event()
+        blocked = threading.Barrier(3, timeout=2)
+        def fetch(address, link, **kwargs):
+            if address == "http://" + nm.PORTAL_HOST + "/":
+                blocked.wait()
+                portal_seen.set()
+                return 302, self.server.location, ""
+            blocked.wait()
+            release.wait(3)
+            return 204, "", ""
+        with patch.object(nm, "fetch", side_effect=fetch):
+            try:
+                self.assertEqual(probes.detect(), (nm.AUTH, "wlanuserip=127.0.0.1"))
+                self.assertTrue(portal_seen.is_set())
+                self.assertEqual(len(probes.active), 3)
+                self.assertEqual(probes.detect(verify=True)[0], nm.UNKNOWN)
+            finally:
+                release.set()
+                for task in probes.active.values():
+                    task.result(2)
+        self.assertEqual(probes.detect()[0], nm.AUTH)
+
+    def test_parallel_online_beats_login_and_portal_reachability_is_insufficient(self):
+        probes = nm.ProbeGroup()
+        def fetch(address, link, **kwargs):
+            if address == nm.APPLE_PROBE:
+                return 200, "", "<body>Success</body>"
+            return 302, self.server.location, ""
+        with patch.object(nm, "fetch", side_effect=fetch):
+            self.assertEqual(probes.detect(), (nm.ONLINE, ""))
+            for task in probes.active.values():
+                task.result(1)
+        with patch.object(nm, "fetch", return_value=(200, "", "eportal loginlink")):
+            self.assertEqual(probes.detect(), (nm.PORTAL_ONLY, ""))
+
+    def test_fast_recheck_requires_matching_gateway_and_fresh_parameters(self):
+        probes = nm.ProbeGroup()
+        q = "wlanuserip=192.0.2.9&wlanacname=campus&token="
+        for value in ("second", "changed"):
+            fresh = (q + value).replace("campus", "other" if value == "changed" else "campus")
+            with patch.object(probes, "run", return_value=((nm.AUTH, fresh), (nm.PORTAL_ONLY, ""))):
+                if value == "changed":
+                    with self.assertRaises(ValueError):
+                        nm.current_query(q + "first", probes=probes)
+                else:
+                    self.assertEqual(nm.current_query(q + "first", probes=probes)[0], fresh)
+
+    def test_network_event_interrupts_periodic_probe_without_consuming_event(self):
+        session = nm.MonitorSession()
+        native, channel = socket.socketpair()
+        with native, channel, patch.object(nm, "detect", return_value=(nm.UNKNOWN, "")):
+            native.sendall(b"W")
+            with self.assertRaises(nm.ProbeInterrupted):
+                session.probes.detect(channel, normal=True)
+            nm.wait_for_check(channel, 20, session)
+            self.assertIsNotNone(session.wake_at)
+            self.assertGreater(session.fast_until, session.wake_at)
+            for task in session.probes.active.values():
+                task.result(1)
+
+    def test_fast_login_immediate_verification_and_wake_clock(self):
+        self.keychain_fixture()
+        session = nm.MonitorSession()
+        now = nm.time.monotonic()
+        session.fast_start, session.fast_until, session.wake_at = now, now + 15, now - 4
+        with patch.object(nm.time, "sleep") as pause, self.assertLogs(nm.logger, "INFO") as logs, \
+                self.assertLogs(nm.debug, "INFO") as trace:
+            nm.monitor(session)
+            for task in session.probes.active.values():
+                task.result(1)
+        pause.assert_not_called()
+        self.assertEqual(len(self.server.posts), 1)
+        self.assertIn("唤醒后用时", logs.output[-1])
+        self.assertIn("认证请求结束", str(trace.output))
+        self.assertNotIn("fixture", str(trace.output))
+        self.assertIsNone(session.wake_at)
+        self.assertEqual(session.fast_until, 0)
+
+    def test_wake_burst_preserves_first_timestamp_and_backoff(self):
+        session = nm.MonitorSession()
+        with patch.object(nm.time, "monotonic", return_value=10) as clock, \
+                patch.object(nm, "wait_event", side_effect=[b"W", b"N", b"W", b"", b""]) as event:
+            nm.wait_for_check(None, 20, session)
+            clock.return_value = 11
+            nm.wait_for_check(None, 20, session)
+            clock.return_value = 12
+            nm.wait_for_check(None, 20, session)
+            self.assertEqual(session.wake_at, 10)
+            clock.return_value = 15
+            nm.wait_for_check(None, 20, session)
+            self.assertEqual(event.call_args.args[1], 2)
+            clock.return_value = 27
+            nm.wait_for_check(None, 20, session)
+            self.assertEqual(event.call_args.args[1], 20)
+
+    def test_fast_untrusted_network_skips_keychain_and_login(self):
+        vault = self.keychain_fixture()
+        session = nm.MonitorSession()
+        session.fast_until = nm.time.monotonic() + 15
+        with patch.object(trusted, "current", return_value=dict(self.link, name="Guest")):
+            nm.monitor(session)
+        vault.assert_not_called()
+        self.assertFalse(self.server.posts)
+
+    def test_verify_changed_link_does_not_notify(self):
+        self.keychain_fixture()
+        session = nm.MonitorSession()
+        with patch.object(trusted, "current", side_effect=[self.link, self.link, None]), \
+                patch.object(session, "signal_native") as send:
+            nm.monitor(session)
+            for task in session.probes.active.values():
+                task.result(1)
+        send.assert_called_once_with(b"B")
+        self.assertEqual(len(self.server.posts), 1)
+
+    def test_fast_rejection_stays_paused_after_network_event(self):
+        self.keychain_fixture()
+        session = nm.MonitorSession()
+        session.fast_until = nm.time.monotonic() + 15
+        self.server.restore = False
+        self.server.reply = b'{"result":"fail"}'
+        nm.monitor(session)
+        self.assertTrue(session.declined)
+        with patch.object(nm, "wait_event", return_value=b"NW"):
+            nm.wait_for_check(None, 20, session)
+        nm.monitor(session)
+        self.assertEqual(len(self.server.posts), 1)
+
     def test_fast_checks_end_after_recovery_or_timeout(self):
         session = nm.MonitorSession()
         with patch.object(nm.time, "monotonic", return_value=10) as clock, \
@@ -801,7 +974,7 @@ class NetworkTests(unittest.TestCase):
             nm.wait_for_check(None, 20, session)
             self.assertEqual(session.fast_until, 25)
             nm.wait_for_check(None, 20, session)
-            self.assertEqual(wait.call_args.args[1], 1)
+            self.assertEqual(wait.call_args.args[1], 0.5)
             clock.return_value = 26
             nm.wait_for_check(None, 20, session)
             self.assertEqual(wait.call_args.args[1], 20)

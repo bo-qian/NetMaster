@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """macOS 校园网守护和手动登录测试。"""
 import ast
+import threading
+from concurrent.futures import Future, FIRST_COMPLETED, wait as wait_futures
 from dataclasses import dataclass
 import vault
 import trusted
@@ -94,7 +96,8 @@ def init_log(days=None):
     for target, path in ((logger, LOG), (debug, LOG.with_name("debug.log"))):
         if not target.handlers:
             handler = RotatingFileHandler(path, maxBytes=1024 * 1024, backupCount=1, encoding="utf-8")
-            handler.setFormatter(logging.Formatter("[%(asctime)s] %(message)s", "%Y-%m-%d %H:%M:%S"))
+            stamp = "%(asctime)s.%(msecs)03d" if target is debug else "%(asctime)s"
+            handler.setFormatter(logging.Formatter("[" + stamp + "] %(message)s", "%Y-%m-%d %H:%M:%S"))
             target.addHandler(handler)
         target.setLevel(logging.INFO)
     if days is not None:
@@ -106,8 +109,8 @@ def prune_logs(days):
     for path in (LOG, LOG.with_suffix(".log.1"), LOG.with_name("debug.log"), LOG.with_name("debug.log.1")):
         if path.exists():
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines(True)
-            if lines and lines[0][:21] < cutoff:
-                path.write_text("".join(s for s in lines if s[:21] >= cutoff), encoding="utf-8")
+            if lines and lines[0][:20] < cutoff[:20]:
+                path.write_text("".join(s for s in lines if s[:20] >= cutoff[:20]), encoding="utf-8")
 
 
 @contextmanager
@@ -187,9 +190,9 @@ def connection(target, timeout, link):
     return conn
 
 
-def fetch(address, link, cookies=None):
+def fetch(address, link, cookies=None, *, timeout=3):
     url = urlsplit(address)
-    conn = connection(url.netloc, 3, link)
+    conn = connection(url.netloc, timeout, link)
     try:
         headers = {}
         if cookies:
@@ -224,7 +227,7 @@ def redirect(address, location, body):
     return ""
 
 
-def detect(link=None, *, portal_only=False, recheck=False):
+def detect(link=None, *, portal_only=False, recheck=False, single=None, cancel=None):
     """返回状态与当次门户参数。未知网络、普通重定向均不提交登录。"""
     base = "http://" + PORTAL_HOST
     checked = set()
@@ -233,10 +236,12 @@ def detect(link=None, *, portal_only=False, recheck=False):
     probes = (base + "/",) if portal_only else ("http://" + PROBE + "/generate_204", APPLE_PROBE, base + "/")
     if recheck:
         probes = (APPLE_PROBE, "http://" + PROBE + "/generate_204")
+    if single:
+        probes = (single,)
     for probe in probes:
         address = probe
         for _ in range(4):
-            if not address or address in checked:
+            if (cancel and cancel.is_set()) or not address or address in checked:
                 break
             checked.add(address)
             url = urlsplit(address)
@@ -253,7 +258,12 @@ def detect(link=None, *, portal_only=False, recheck=False):
                 if path == "/eportal/index.jsp":
                     needs_auth = True
             try:
-                status, location, body = fetch(address, link)
+                if single:
+                    status, location, body = fetch(address, link, timeout=0.8)
+                    if cancel and cancel.is_set():
+                        return UNKNOWN, ""
+                else:
+                    status, location, body = fetch(address, link)
                 debug.info("%s HTTP %d", "网络检测" if external else "校园网门户", status)
                 if external:
                     if (probe == APPLE_PROBE and status == 200 and
@@ -295,6 +305,88 @@ def open_safari():
         raise ValueError("无法打开 Safari，请检查当前 macOS 登录会话") from None
 
 
+class ProbeInterrupted(Exception):
+    """Leave queued wake/network events for wait_for_check to consume."""
+
+
+class ProbeGroup:
+    """One in-flight GET chain per endpoint. Never queue work behind slow DNS."""
+    def __init__(self):
+        self.active = {}
+
+    def run(self, channel=None, *, normal=False, portal_link=None, verify=False):
+        base = "http://" + PORTAL_HOST + "/"
+        urls = ["http://" + PROBE + "/generate_204", APPLE_PROBE]
+        if not verify:
+            urls.append(base)
+        if normal:
+            urls = [None]
+        cancel = threading.Event()
+        pending = {}
+        results = {}
+        started = time.monotonic()
+
+        def worker(url, future):
+            try:
+                if url is None:
+                    result = detect(cancel=cancel)
+                else:
+                    result = detect(portal_link if url == base else None, single=url, cancel=cancel)
+                future.set_result(result)
+            except Exception as exc:
+                future.set_exception(exc)
+
+        for url in urls:
+            previous = self.active.get(url)
+            if previous and not previous.done():
+                continue
+            future = self.active[url] = Future()
+            pending[future] = url
+            threading.Thread(target=worker, args=(url, future), daemon=True).start()
+        deadline = started + (12 if normal else 0.95)
+        try:
+            while pending:
+                if channel is not None and select.select([channel], [], [], 0)[0]:
+                    raise ProbeInterrupted
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    debug.info("探测超时，忽略本轮未完成的请求")
+                    break
+                done, _ = wait_futures(pending, timeout=min(remaining, 0.05),
+                                       return_when=FIRST_COMPLETED)
+                for future in done:
+                    url = pending.pop(future)
+                    state, query = future.result()
+                    if state == ONLINE:
+                        return (ONLINE, ""), (UNKNOWN, "")
+                    results[url] = (state, query)
+        finally:
+            cancel.set()
+        if normal:
+            return results.get(None, (UNKNOWN, "")), (UNKNOWN, "")
+        portal = results.get(base, (UNKNOWN, ""))
+        external = [results[u] for u in urls[:2] if u in results]
+        redirects = [q for state, q in external if state == AUTH and q]
+        if redirects:
+            if len(redirects) > 1 and (query_addresses(redirects[0]) != query_addresses(redirects[1])
+                                       or gateway_identity(redirects[0]) != gateway_identity(redirects[1])):
+                debug.info("本轮登录跳转不一致，等待线路稳定")
+                return (UNKNOWN, ""), (UNKNOWN, "")
+            return (AUTH, redirects[0]), portal
+        if any(state == AUTH for state, _ in external):
+            return (AUTH, ""), portal
+        return (UNKNOWN, ""), portal
+
+    def detect(self, channel=None, *, normal=False, verify=False):
+        external, portal = self.run(channel, normal=normal, verify=verify)
+        if external[0] != UNKNOWN:
+            return external
+        # A reachable portal or an empty login form alone cannot authorize a POST.
+        if portal == (AUTH, ""):
+            return PORTAL_ONLY, ""
+        return portal
+
+
 class MonitorSession:
     """同一次断线只自动打开一次门户，联网后重置。"""
     opened = False
@@ -309,6 +401,36 @@ class MonitorSession:
     attempted = False
     fast_until = 0
     channel = None
+    wake_at = None
+    fast_start = None
+    dismissed = False
+    window_check_at = 0
+
+    def try_dismiss(self):
+        now = time.monotonic()
+        if (self.channel is None or self.dismissed or self.declined or self.attempted
+                or now >= self.fast_until or now < max(self.retry_at, self.window_check_at)):
+            return False
+        self.window_check_at = now + 1
+        candidate = trusted.current("--campus-link")
+        if not trusted.allowed(candidate) or candidate["kind"] != "Wi-Fi":
+            debug.info("没有匹配可信无线线路的系统认证助手")
+            return False
+        if profile_status().state != "已配置":
+            debug.info("账号不可用，保留系统认证窗口")
+            return False
+        if not trusted.dismiss_campus(candidate):
+            debug.info("无法核实或关闭校园网登录页，保留手动登录")
+            return False
+        self.dismissed = True
+        self.fast_start = time.monotonic()
+        self.fast_until = self.fast_start + 15
+        self.window_check_at = self.fast_start + 60
+        debug.info("已请求关闭校园网登录窗口，重新探测线路和认证参数")
+        return True
+
+    def __init__(self):
+        self.probes = ProbeGroup()
 
     def signal_native(self, command):
         if self.channel is not None:
@@ -485,12 +607,16 @@ def record_auth(ok, message):
         logger.warning("无法更新最近认证状态")
 
 
-def credentials(cfg, query, secret=None, *, link=None):
+def credentials(cfg, query, secret=None, *, link=None, probes=None):
     if cfg.get("mode") != "keychain":
         return cfg
-    query, source = current_query(query, link)
+    begin = time.monotonic()
+    query, source = current_query(query, link, probes)
+    debug.info("认证参数校验通过，耗时 %.0f ms", (time.monotonic() - begin) * 1000)
     if secret is None:
+        begin = time.monotonic()
         secret = read_secret(cfg)
+        debug.info("钥匙串读取完成，耗时 %.0f ms", (time.monotonic() - begin) * 1000)
     if "login_payload" in secret:
         fields = parse_qs(secret["login_payload"])
         password = next(fields[k][0] for k in ("password", "pwd", "mm", "pass") if fields.get(k))
@@ -526,7 +652,7 @@ def gateway_identity(query):
             and len(v) == 1 and v[0].strip()}
 
 
-def current_query(query, link=None):
+def current_query(query, link=None, probes=None):
     source = link[1] if link else portal_source()
     addresses = query_addresses(query)
     if addresses == [source]:
@@ -535,12 +661,17 @@ def current_query(query, link=None):
     # The portal root may redirect to a status page, not the login page.
     debug.info("网络检测返回%s，向校园网门户重新获取参数",
                "不同的地址" if addresses else "无明文地址的参数")
-    state, fresh = detect(link, portal_only=True) if link else detect(portal_only=True)
+    if probes:
+        external, (state, fresh) = probes.run(portal_link=link)
+        if external[0] == ONLINE:
+            raise ProbeInterrupted
+    else:
+        state, fresh = detect(link, portal_only=True) if link else detect(portal_only=True)
     if state != AUTH or not fresh:
         if len(addresses) != 1 or not addresses[0] or not gateway_identity(query):
             raise ValueError("缺少可复核的校园网登录参数，未提交登录")
         debug.info("门户首页未提供登录参数，重新检测校园网登录跳转")
-        state, fresh = detect(recheck=True)
+        state, fresh = external if probes else detect(recheck=True)
         if state != AUTH or not fresh or (not link and source != portal_source()):
             raise ValueError("未能在同一线路复核校园网登录跳转，未提交登录")
         if query_addresses(fresh) != addresses or gateway_identity(fresh) != gateway_identity(query):
@@ -629,6 +760,7 @@ def check(test=False, session=None):
             return False, "未接入已绑定的校园网线路，未发送登录信息"
         secret = None
         reconnect_test = test and cfg.get("mode") == "keychain"
+        fast = session is not None and bool(session.fast_until) and cfg.get("mode") == "keychain"
         if reconnect_test:
             # Hold the login lock through logout, authentication and verification.
             secret = read_secret(cfg)
@@ -638,16 +770,28 @@ def check(test=False, session=None):
                 return False, "已取消测试，未注销当前连接"
             state = AUTH
             print("[2/3] 已确认需要认证，正在用钥匙串凭据重连…", flush=True)
+        elif fast:
+            started = time.monotonic()
+            state, query = session.probes.detect(session.channel)
+            debug.info("并行探测结束，耗时 %.0f ms", (time.monotonic() - started) * 1000)
         elif local:
             state, query = detect(link)
+        elif session is not None and session.channel is not None and cfg.get("mode") == "keychain":
+            state, query = session.probes.detect(session.channel, normal=True)
         else:
             state, query = detect() if cfg.get("mode") == "keychain" else (network(), "")
         if session is not None:
             debug.info("检测结果 %s", state)
+            if fast and (state == PORTAL_ONLY or (state == AUTH and not query)) and session.try_dismiss():
+                return False, "网络连接异常，正在复查"
             if state in (UNKNOWN, PORTAL_ONLY) and session.outage is None and not session.fast_until:
                 debug.info("3 秒后复查网络连接和校园网认证状态")
-                time.sleep(3)
-                state, query = detect(link)
+                if session.channel is None:
+                    time.sleep(3)
+                elif select.select([session.channel], [], [], 3)[0]:
+                    raise ProbeInterrupted
+                state, query = (session.probes.detect(session.channel, normal=True)
+                                if session.channel is not None and not local else detect(link))
                 debug.info("复查结果 %s", state)
             if state in (UNKNOWN, PORTAL_ONLY):
                 now = time.monotonic()
@@ -659,7 +803,7 @@ def check(test=False, session=None):
                 session.outage = None
         if state == ONLINE:
             if session is not None:
-                session.opened = False
+                session.opened = session.dismissed = False
                 session.retry_at = 0
                 session.declined = False
             if test and cfg.get("mode") not in ("safari", "shunet"):
@@ -709,22 +853,30 @@ def check(test=False, session=None):
                     return False, "校园网线路已变化，已暂停自动认证"
                 if trusted.current() != active:
                     return False, "网络已改变，已取消自动认证"
-        cfg = credentials(cfg, query, secret, link=link if automatic else None)
+            debug.info("可信校园网线路校验通过")
+        cfg = credentials(cfg, query, secret, link=link if automatic else None,
+                          probes=session.probes if fast else None)
         if automatic:
             if active != trusted.current() or not trusted.allowed(active):
                 return False, "网络已改变，已取消自动认证"
+            if session is not None and session.channel is not None and select.select([session.channel], [], [], 0)[0]:
+                raise ProbeInterrupted
             cfg = dict(cfg, source_ip=active["ip"])
         if local:
             cfg = local_config(query, link)
         if session is not None:
-            session.signal_native(b"B")
+            session.signal_native(b"b" if session.dismissed else b"B")
             session.started = time.monotonic()
+            if session.wake_at is not None:
+                debug.info("从唤醒通知到提交认证 %.0f ms", (session.started - session.wake_at) * 1000)
             session.retry_at = session.started + 90
             session.attempted = True
             logger.info("校园网需要认证，正在自动重连")
         else:
             debug.info("手动登录请求")
+        request_time = time.monotonic()
         ok, message = login(cfg, link)
+        debug.info("认证请求结束，耗时 %.0f ms", (time.monotonic() - request_time) * 1000)
         record_auth(ok, message)
         if session is not None:
             session.result = ok
@@ -737,10 +889,22 @@ def check(test=False, session=None):
             if session is not None and message.startswith("认证被拒"):
                 session.declined = True
             return False, message
-        for wait in (2, 4):
-            time.sleep(wait)
-            restored = detect(link)[0] == ONLINE if local else network() == ONLINE
+        parallel = session is not None and automatic and cfg.get("source_ip")
+        verify_start = time.monotonic()
+        for delay in (0, 0.3, 0.8, 1.8, 3.5, 6):
+            if delay and time.monotonic() - verify_start > 6:
+                break
+            remaining = verify_start + delay - time.monotonic()
+            if remaining > 0:
+                time.sleep(remaining)
+            if parallel:
+                restored = session.probes.detect(verify=True)[0] == ONLINE
+            else:
+                restored = detect(link)[0] == ONLINE if local else network() == ONLINE
             if restored:
+                if parallel and (trusted.current() != active or not trusted.allowed(active)):
+                    return False, "认证后线路已改变，已取消本次联网确认"
+                debug.info("联网验证通过，耗时 %.0f ms", (time.monotonic() - verify_start) * 1000)
                 if session is not None:
                     session.retry_at = 0
                 if not ok:
@@ -784,11 +948,24 @@ def monitor(session):
     session.started = session.result = None
     try:
         ok, message = check(session=session)
+    except ProbeInterrupted:
+        debug.info("网络状态已更新，丢弃本轮探测")
+        return
     except ValueError as error:
         if str(error).startswith("正在配置或登录"):
             debug.info("账号操作占用登录锁，本轮跳过")
             return
         ok, message = False, str(error)
+    total = ""
+    if session.wake_at is not None:
+        since = time.monotonic() - session.wake_at
+        if ok and since <= 120:
+            total = "，唤醒后用时 %.1f 秒" % since
+            debug.info("从收到唤醒通知到确认联网 %.0f ms", since * 1000)
+        if ok or since > 120 or session.declined:
+            session.wake_at = None
+    if ok:
+        session.dismissed = False
     if ok or session.started is not None or session.declined:
         session.fast_until = 0
     if session.started is not None:
@@ -797,11 +974,11 @@ def monitor(session):
         count_attempt(success, elapsed)
         if success:
             session.signal_native(b"S")
-            logger.info("自动重连成功，耗时 %.1f 秒", elapsed)
+            logger.info("自动重连成功，耗时 %.1f 秒%s", elapsed, total)
         elif ok:
             logger.info("网络已恢复，校园网返回账号已在线，本次重连验证失败")
         elif session.result:
-            logger.info("自动重连失败，认证已通过，网络仍不可用")
+            logger.info("自动重连失败，%s", message)
         elif session.declined:
             logger.info("自动重连失败，%s。已暂停重试，请检查账号管理", message)
         else:
@@ -812,9 +989,9 @@ def monitor(session):
     if ok:
         if session.event != ONLINE:
             if session.outage is not None and not session.attempted:
-                logger.info("网络自行恢复，无需重新登录")
+                logger.info("网络自行恢复，无需重新登录%s", total)
             else:
-                logger.info("网络连接正常" if session.event is None else "网络已恢复")
+                logger.info(("网络连接正常" if session.event is None else "网络已恢复") + total)
         session.event = ONLINE
         session.outage = None
         session.attempted = False
@@ -844,9 +1021,14 @@ def wait_event(channel, interval):
 
 
 def wait_for_check(channel, interval, session):
-    remaining = session.fast_until - time.monotonic()
-    if remaining > 0:
-        interval = min(interval, 1, remaining)
+    now = time.monotonic()
+    if session.fast_until > now and session.fast_start is not None:
+        elapsed = now - session.fast_start
+        # Offsets are relative to the event, not the end of the last HTTP request.
+        for offset in (0.5, 1, 2, 3, 5, 8, 12, 15):
+            if offset > elapsed:
+                interval = min(interval, offset - elapsed)
+                break
     else:
         session.fast_until = 0
     events = wait_event(channel, interval)
@@ -854,7 +1036,10 @@ def wait_for_check(channel, interval, session):
         session.retry_at = 0
     if events:
         if not session.declined:
-            session.fast_until = time.monotonic() + 15
+            session.fast_start = time.monotonic()
+            session.fast_until = session.fast_start + 15
+            if b"W" in events and (session.wake_at is None or session.fast_start - session.wake_at > 15):
+                session.wake_at = session.fast_start
         debug.info("收到%s通知，立即复查", "唤醒" if b"W" in events else "网络变化")
 
 
